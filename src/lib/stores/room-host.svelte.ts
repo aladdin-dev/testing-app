@@ -1,0 +1,504 @@
+import { app } from '../stores/app.svelte';
+import type { Participant, Session, Test, Violation } from '../types';
+import { evaluateAnswers } from '../grading';
+import { LocalHostTransport } from '../p2p/local';
+import { PeerHostTransport } from '../p2p/peer';
+import type { PeerLink } from '../p2p/link';
+import {
+  PROTOCOL_VERSION,
+  isFinishReason,
+  sanitizeAnswers,
+  sanitizeLayout,
+  sanitizeViolations,
+  type ErrorMessage,
+  type Message,
+  type ResultMessage,
+  type WelcomeMessage,
+} from '../p2p/protocol';
+import { normalizeName } from '../utils';
+
+export type RoomHostState = 'starting' | 'online' | 'offline' | 'closed';
+
+const HELLO_TIMEOUT = 15_000;
+const DISCONNECT_DISQUALIFY_MS = 45_000;
+const WATCHDOG_INTERVAL = 5_000;
+
+/**
+ * Клиент учителя: держит комнату, принимает учеников по WebRTC (через облако
+ * PeerJS) и локально по BroadcastChannel, ведёт журнал и считает итоговые оценки.
+ * Все данные остаются на устройстве учителя.
+ */
+export class RoomHost {
+  readonly code: string;
+  session = $state<Session | null>(null);
+  state = $state<RoomHostState>('starting');
+  error = $state<string | null>(null);
+  localReady = $state(false);
+  signalLabel = $state('облако PeerJS');
+  connectedPeers = $state(0);
+
+  #peer: PeerHostTransport | null = null;
+  #local: LocalHostTransport | null = null;
+  #links = new Map<string, PeerLink>();
+  #linkStudents = new Map<string, string>();
+  #studentLinks = new Map<string, string>();
+  #watchdog: ReturnType<typeof setInterval> | null = null;
+  #destroyed = false;
+  #starting = false;
+
+  constructor(code: string) {
+    this.code = code;
+  }
+
+  /* ------------------------------- запуск ------------------------------- */
+
+  async start(): Promise<void> {
+    if (this.#starting || this.#destroyed) return;
+    this.#starting = true;
+    const session = app.findSession(this.code);
+    if (!session) {
+      this.error = 'Сессия не найдена на этом устройстве. Создайте новую комнату.';
+      this.state = 'offline';
+      this.#starting = false;
+      return;
+    }
+    this.session = session;
+    if (session.endedAt) {
+      this.state = 'closed';
+      this.#starting = false;
+      return;
+    }
+
+    this.signalLabel = app.settings.signal?.host ?? 'облако PeerJS';
+
+    this.#local = new LocalHostTransport(this.code);
+    this.#local.onLink = (link) => this.#acceptLink(link);
+    this.localReady = this.#local.start();
+
+    this.#peer = new PeerHostTransport(this.code, app.settings.signal);
+    this.#peer.onLink = (link) => this.#acceptLink(link);
+    this.#peer.onError = (message) => {
+      this.error = message;
+    };
+
+    try {
+      await this.#peer.start();
+      if (this.#destroyed) return;
+      this.state = 'online';
+      this.error = null;
+    } catch (error) {
+      if (this.#destroyed) return;
+      this.state = 'offline';
+      this.error = error instanceof Error ? error.message : 'Не удалось открыть комнату';
+    }
+
+    this.#startWatchdog();
+    this.#starting = false;
+  }
+
+  /** Повторная попытка открыть комнату в облаке сигнализации. */
+  async retrySignaling(): Promise<void> {
+    if (this.#starting) return;
+    this.#starting = true;
+    this.state = 'starting';
+    this.error = null;
+    this.#peer?.stop();
+    const peer = new PeerHostTransport(this.code, app.settings.signal);
+    peer.onLink = (link) => this.#acceptLink(link);
+    peer.onError = (message) => {
+      this.error = message;
+    };
+    this.#peer = peer;
+    try {
+      await peer.start();
+      this.state = 'online';
+      this.error = null;
+    } catch (error) {
+      this.state = 'offline';
+      this.error = error instanceof Error ? error.message : 'Не удалось открыть комнату';
+    }
+    this.#starting = false;
+  }
+
+  /* ----------------------------- подключения ---------------------------- */
+
+  #acceptLink(link: PeerLink): void {
+    if (this.#destroyed || this.state === 'closed') {
+      link.close();
+      return;
+    }
+    const previous = this.#links.get(link.remoteId);
+    if (previous && previous !== link) previous.close();
+
+    this.#links.set(link.remoteId, link);
+    this.connectedPeers = this.#links.size;
+    link.onMessage = (message) => this.#handleMessage(link, message);
+    link.onClose = () => this.#handleLinkClose(link);
+
+    setTimeout(() => {
+      if (!this.#linkStudents.has(link.remoteId)) link.close();
+    }, HELLO_TIMEOUT);
+  }
+
+  #handleLinkClose(link: PeerLink): void {
+    this.#links.delete(link.remoteId);
+    this.connectedPeers = this.#links.size;
+    const studentId = this.#linkStudents.get(link.remoteId);
+    this.#linkStudents.delete(link.remoteId);
+    if (!studentId) return;
+    const mapped = this.#studentLinks.get(studentId);
+    // Старое соединение закрылось уже после переподключения — не трогаем ученика.
+    if (mapped && mapped !== link.remoteId) return;
+    if (mapped === link.remoteId) this.#studentLinks.delete(studentId);
+    const participant = this.#findParticipant(studentId);
+    if (!participant) return;
+    if (participant.status === 'testing') {
+      participant.status = 'left';
+      participant.awaySince = Date.now();
+      participant.lastSeenAt = Date.now();
+      app.scheduleSessionsSave();
+    }
+  }
+
+  /* ------------------------------ сообщения ----------------------------- */
+
+  #handleMessage(link: PeerLink, message: Message): void {
+    if (message.type === 'hello') {
+      this.#handleHello(link, message.studentId, message.token, message.name);
+      return;
+    }
+    const studentId = this.#linkStudents.get(link.remoteId);
+    if (!studentId) {
+      link.close();
+      return;
+    }
+    const participant = this.#findParticipant(studentId);
+    if (!participant) {
+      link.close();
+      return;
+    }
+
+    switch (message.type) {
+      case 'heartbeat':
+        participant.lastSeenAt = Date.now();
+        if (participant.status === 'left') {
+          participant.status = 'testing';
+          participant.awaySince = undefined;
+        }
+        break;
+
+      case 'progress': {
+        if (participant.status !== 'testing') return;
+        participant.answers = sanitizeAnswers(message.answers);
+        const layout = sanitizeLayout(message.layout);
+        if (layout) participant.layout = layout;
+        participant.current = Number.isFinite(message.current) ? message.current : 0;
+        participant.lastSeenAt = Date.now();
+        participant.awaySince = undefined;
+        app.scheduleSessionsSave();
+        break;
+      }
+
+      case 'violation': {
+        if (participant.status !== 'testing') return;
+        const [violation] = sanitizeViolations([
+          { kind: message.kind, at: message.at, awayMs: message.awayMs },
+        ]);
+        if (violation) participant.violations.push(violation);
+        participant.lastSeenAt = Date.now();
+        app.scheduleSessionsSave();
+        break;
+      }
+
+      case 'finish': {
+        this.#finishParticipant(participant, message.answers, message.layout, message.events, message.reason);
+        break;
+      }
+
+      case 'leave': {
+        if (participant.status === 'testing') {
+          participant.status = 'left';
+          participant.awaySince = Date.now();
+          participant.lastSeenAt = Date.now();
+          app.scheduleSessionsSave();
+        }
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  #handleHello(link: PeerLink, studentId: string, token: string, rawName: string): void {
+    const session = this.session;
+    if (!session || this.#destroyed) {
+      this.#sendError(link, 'no-session', 'Комната закрыта.');
+      return;
+    }
+    if (session.endedAt) {
+      this.#sendError(link, 'closed', 'Учитель уже завершил этот тест.');
+      return;
+    }
+    if (!/^[A-Za-z0-9_-]{4,64}$/.test(studentId) || typeof token !== 'string' || token.length < 6) {
+      this.#sendError(link, 'bad-hello', 'Некорректные данные подключения.');
+      return;
+    }
+    const name = normalizeName(rawName).slice(0, 80);
+    if (name.length < 2) {
+      this.#sendError(link, 'bad-name', 'Укажите фамилию и имя.');
+      return;
+    }
+
+    let participant = this.#findParticipant(studentId);
+    const now = Date.now();
+
+    if (participant) {
+      if (participant.token !== token) {
+        this.#sendError(link, 'bad-token', 'Не удалось восстановить попытку. Начните заново.');
+        return;
+      }
+      if (participant.status === 'finished' || participant.status === 'disqualified') {
+        this.#sendError(link, 'already-finished', 'Этот тест уже завершён.');
+        return;
+      }
+      participant.name = name;
+      participant.transport = link.transport;
+      participant.lastSeenAt = now;
+      participant.awaySince = undefined;
+      participant.status = 'testing';
+    } else {
+      participant = {
+        id: studentId,
+        token,
+        name,
+        status: 'testing',
+        answers: {},
+        layout: null,
+        current: 0,
+        joinedAt: now,
+        startedAt: now,
+        lastSeenAt: now,
+        violations: [],
+        transport: link.transport,
+      };
+      session.participants.push(participant);
+    }
+
+    this.#linkStudents.set(link.remoteId, participant.id);
+    const previousLinkId = this.#studentLinks.get(participant.id);
+    this.#studentLinks.set(participant.id, link.remoteId);
+    if (previousLinkId && previousLinkId !== link.remoteId) {
+      this.#links.get(previousLinkId)?.close();
+    }
+
+    const welcome: WelcomeMessage = {
+      v: PROTOCOL_VERSION,
+      type: 'welcome',
+      code: this.code,
+      test: $state.snapshot(session.test) as Test,
+      studentId: participant.id,
+      startedAt: participant.startedAt,
+      resumed: Boolean(participant.answers && Object.keys(participant.answers).length) || participant.startedAt < now - 2000,
+      answers: $state.snapshot(participant.answers),
+      layout: participant.layout ? ($state.snapshot(participant.layout) as Participant['layout']) : null,
+    };
+    link.send(welcome);
+    app.saveSessionsNow();
+  }
+
+  #sendError(link: PeerLink, code: string, message: string): void {
+    const error: ErrorMessage = { v: PROTOCOL_VERSION, type: 'error', code, message };
+    link.send(error);
+    setTimeout(() => link.close(), 400);
+  }
+
+  /* ------------------------------- итоги -------------------------------- */
+
+  #finishParticipant(
+    participant: Participant,
+    answers: unknown,
+    layout: unknown,
+    events: unknown,
+    reason: unknown,
+  ): void {
+    const session = this.session;
+    if (!session) return;
+    if (participant.status === 'finished' || participant.status === 'disqualified') {
+      this.#sendResult(participant);
+      return;
+    }
+    const finishReason = isFinishReason(reason) ? reason : 'manual';
+    const cleanAnswers = sanitizeAnswers(answers);
+    const cleanLayout = sanitizeLayout(layout) ?? participant.layout;
+    const evaluation = evaluateAnswers(session.test, cleanAnswers, cleanLayout);
+    const now = Date.now();
+
+    participant.answers = cleanAnswers;
+    participant.layout = cleanLayout;
+    participant.status = finishReason === 'left' ? 'disqualified' : 'finished';
+    participant.finishedAt = now;
+    participant.lastSeenAt = now;
+    participant.awaySince = undefined;
+    participant.result = {
+      percent: evaluation.percent,
+      grade: evaluation.grade,
+      correctCount: evaluation.correctCount,
+      total: evaluation.total,
+      unanswered: evaluation.unanswered,
+      reason: finishReason,
+      finishedAt: now,
+    };
+    participant.violations.push(...sanitizeViolations(events));
+    this.#sendResult(participant);
+    app.saveSessionsNow();
+  }
+
+  #sendResult(participant: Participant): void {
+    if (!participant.result) return;
+    const result: ResultMessage = {
+      v: PROTOCOL_VERSION,
+      type: 'result',
+      studentId: participant.id,
+      percent: participant.result.percent,
+      grade: participant.result.grade,
+      correctCount: participant.result.correctCount,
+      total: participant.result.total,
+      unanswered: participant.result.unanswered,
+      status: participant.status,
+      summary: participant.result,
+    };
+    this.#sendTo(participant.id, result);
+  }
+
+  #sendTo(studentId: string, message: Message): void {
+    const linkId = this.#studentLinks.get(studentId);
+    if (!linkId) return;
+    const link = this.#links.get(linkId);
+    if (link?.open) link.send(message);
+  }
+
+  /* --------------------------- завершение теста -------------------------- */
+
+  /** Завершает тест для всех: выставляет итоги по текущим ответам и закрывает комнату. */
+  endForAll(): void {
+    const session = this.session;
+    if (!session || session.endedAt) return;
+    const now = Date.now();
+    for (const participant of session.participants) {
+      if (participant.status === 'finished' || participant.status === 'disqualified') continue;
+      if (participant.status === 'left' && !participant.answers) continue;
+      const evaluation = evaluateAnswers(session.test, participant.answers, participant.layout);
+      participant.status = 'finished';
+      participant.finishedAt = now;
+      participant.result = {
+        percent: evaluation.percent,
+        grade: evaluation.grade,
+        correctCount: evaluation.correctCount,
+        total: evaluation.total,
+        unanswered: evaluation.unanswered,
+        reason: 'closed',
+        finishedAt: now,
+      };
+      this.#sendResult(participant);
+      this.#sendTo(participant.id, {
+        v: PROTOCOL_VERSION,
+        type: 'closed',
+        message: 'Учитель завершил тест.',
+      });
+    }
+    session.endedAt = now;
+    this.state = 'closed';
+    app.saveSessionsNow();
+    setTimeout(() => this.#closeLinks(), 1200);
+  }
+
+  #closeLinks(): void {
+    for (const link of this.#links.values()) {
+      try {
+        link.close();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.#links.clear();
+    this.#linkStudents.clear();
+    this.#studentLinks.clear();
+    this.connectedPeers = 0;
+  }
+
+  removeParticipant(studentId: string): void {
+    const session = this.session;
+    if (!session) return;
+    const linkId = this.#studentLinks.get(studentId);
+    if (linkId) {
+      const link = this.#links.get(linkId);
+      link?.close();
+    }
+    session.participants = session.participants.filter((participant) => participant.id !== studentId);
+    this.#studentLinks.delete(studentId);
+    app.saveSessionsNow();
+  }
+
+  /* ------------------------------- служебное ----------------------------- */
+
+  #findParticipant(studentId: string): Participant | null {
+    return this.session?.participants.find((participant) => participant.id === studentId) ?? null;
+  }
+
+  #startWatchdog(): void {
+    this.#stopWatchdog();
+    this.#watchdog = setInterval(() => {
+      const session = this.session;
+      if (!session || session.endedAt) return;
+      const now = Date.now();
+      for (const participant of session.participants) {
+        if (participant.status !== 'testing' && participant.status !== 'left') continue;
+        const linkId = this.#studentLinks.get(participant.id);
+        const link = linkId ? this.#links.get(linkId) : null;
+        const linked = Boolean(link?.open);
+        if (!linked && participant.status === 'testing') {
+          participant.status = 'left';
+          participant.awaySince = now;
+        }
+        if (!linked && participant.status === 'left') {
+          const since = participant.awaySince ?? participant.lastSeenAt;
+          if (now - since > DISCONNECT_DISQUALIFY_MS) {
+            const evaluation = evaluateAnswers(session.test, participant.answers, participant.layout);
+            participant.status = 'disqualified';
+            participant.finishedAt = now;
+            participant.result = {
+              percent: evaluation.percent,
+              grade: 2,
+              correctCount: evaluation.correctCount,
+              total: evaluation.total,
+              unanswered: evaluation.unanswered,
+              reason: 'left',
+              finishedAt: now,
+            };
+            const violation: Violation = { kind: 'left-page', at: now, awayMs: now - since };
+            participant.violations.push(violation);
+            app.saveSessionsNow();
+          }
+        }
+      }
+    }, WATCHDOG_INTERVAL);
+  }
+
+  #stopWatchdog(): void {
+    if (this.#watchdog) clearInterval(this.#watchdog);
+    this.#watchdog = null;
+  }
+
+  destroy(): void {
+    if (this.#destroyed) return;
+    this.#destroyed = true;
+    this.#stopWatchdog();
+    this.#closeLinks();
+    this.#peer?.stop();
+    this.#peer = null;
+    this.#local?.destroy();
+    this.#local = null;
+    app.saveSessionsNow();
+  }
+}
