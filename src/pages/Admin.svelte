@@ -583,7 +583,14 @@
         Тесты, результаты и список учеников хранятся в localStorage этого браузера. Очистка
         истории не затрагивает сами тесты.
       </p>
-      <button class="btn btn-danger btn-sm" type="button" onclick={() => (dialog = { kind: 'clear-history' })}>
+      <button
+        class="btn btn-danger btn-sm"
+        type="button"
+        onclick={() => {
+          settingsOpen = false;
+          dialog = { kind: 'clear-history' };
+        }}
+      >
         <Icon name="trash" size={15} />
         Очистить историю учеников
       </button>

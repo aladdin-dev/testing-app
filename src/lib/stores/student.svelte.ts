@@ -335,6 +335,17 @@ export class StudentSession {
     }
 
     if (message.type === 'error') {
+      if (message.code === 'already-finished' && this.test) {
+        if (!this.result) {
+          this.result = evaluateAnswers(this.test, this.answers, this.layout);
+          this.finishReason = 'closed';
+          this.finishedAt = Date.now();
+          this.phase = 'finished';
+          this.#save(true);
+        }
+        this.#closeTransports();
+        return;
+      }
       this.#failPermanently(message.message);
     }
   }
