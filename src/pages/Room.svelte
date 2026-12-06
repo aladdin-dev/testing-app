@@ -7,7 +7,7 @@
   import type { GradeResult, Participant, Session } from '../lib/types';
   import { countAnswered, evaluateAnswers } from '../lib/grading';
   import { buildInviteLink } from '../lib/invite';
-  import { formatClock, formatDateTime, initials, plural } from '../lib/utils';
+  import { formatClock, formatDateTime, generateRoomCode, initials, plural } from '../lib/utils';
   import TopBar from '../lib/components/TopBar.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import Modal from '../lib/components/Modal.svelte';
@@ -53,6 +53,13 @@
   onMount(() => {
     void host.start();
     return () => host.destroy();
+  });
+
+  $effect(() => {
+    const next = host.nextCode;
+    if (!next) return;
+    app.showToast('Облако PeerJS недоступно — переключаемся на резервный сервер', 'info');
+    router.navigate(`/room/${next}`, { replace: true });
   });
 
   async function showQr(): Promise<void> {
@@ -128,7 +135,7 @@
 
   function recreateRoom(): void {
     if (!session) return;
-    const created = app.createSession(session.test);
+    const created = app.createSession(session.test, { code: generateRoomCode(host.serverKey) });
     host.destroy();
     router.navigate(`/room/${created.code}`);
   }
@@ -151,9 +158,11 @@
         ? 'В сети'
         : host.state === 'starting'
           ? 'Подключение'
-          : host.state === 'closed'
-            ? 'Завершено'
-            : 'Нет сигнализации'}
+          : host.state === 'switching'
+            ? 'Переключение'
+            : host.state === 'closed'
+              ? 'Завершено'
+              : 'Нет сигнализации'}
     </span>
     <CopyButton text={inviteLink} label="Ссылка" size="sm" icon="link" />
   </TopBar>
@@ -170,6 +179,22 @@
         <a class="btn btn-primary" href="#/admin">Вернуться к тестам</a>
       </div>
     {:else}
+      {#if host.reserveNotice}
+        <div class="alert alert-info room-alert reserve-alert">
+          <Icon name={host.state === 'switching' ? 'refresh' : 'wifi'} size={18} />
+          <div class="alert-body">
+            <b>
+              {host.state === 'switching'
+                ? 'Переключаемся на резервный сервер…'
+                : app.settings.signal
+                  ? 'Свой сервер сигнализации'
+                  : 'Резервная сигнализация'}
+            </b>
+            <p>{host.reserveNotice}</p>
+          </div>
+        </div>
+      {/if}
+
       <section class="room-hero">
         <div class="room-hero-main">
           <div class="hero-topline">
@@ -531,6 +556,23 @@
     border-color: #f4dfb8;
   }
 
+  .status-pill.status-switching {
+    color: var(--amber-ink);
+    background: var(--amber-soft);
+    border-color: #f4dfb8;
+    animation: switching-pulse 1.2s ease-in-out infinite;
+  }
+
+  @keyframes switching-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.55;
+    }
+  }
+
   .status-pill.status-closed {
     color: var(--muted);
   }
@@ -729,6 +771,12 @@
 
   .room-alert {
     align-items: flex-start;
+  }
+
+  .reserve-alert {
+    background: linear-gradient(100deg, #eef6ff, #eefbf8);
+    border-color: #cfe0f8;
+    color: var(--info-ink);
   }
 
   .alert-body {

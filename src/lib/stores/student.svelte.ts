@@ -1,4 +1,3 @@
-import { app } from './app.svelte';
 import { evaluateAnswers } from '../grading';
 import { createLayout } from '../shuffle';
 import type {
@@ -13,6 +12,7 @@ import type {
 import { normalizeName, randomString } from '../utils';
 import { PeerGuestTransport } from '../p2p/peer';
 import { LocalGuestTransport, localTransportSupported } from '../p2p/local';
+import { serverKeyOf, serverSignal } from '../p2p/signaling';
 import type { PeerLink } from '../p2p/link';
 import {
   PROTOCOL_VERSION,
@@ -204,7 +204,7 @@ export class StudentSession {
     const peer = new PeerGuestTransport();
     this.#peer = peer;
     try {
-      const link = await peer.connect(this.code, this.signal ?? app.settings.signal);
+      const link = await peer.connect(this.code, this.signal ?? serverSignal(serverKeyOf(this.code)));
       this.transportKind = 'p2p';
       return link;
     } catch (error) {

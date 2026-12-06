@@ -845,6 +845,7 @@
     border: 1px solid var(--line);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-1);
+    overflow: visible;
   }
 
   .palette-head {
@@ -866,6 +867,10 @@
     display: flex;
     flex-wrap: wrap;
     gap: 0.45rem;
+    /* Запас под сияние: box-shadow не должен упираться в границы контейнера. */
+    padding: 0.6rem;
+    margin: -0.6rem;
+    overflow: visible;
   }
 
   .tile {
@@ -1051,8 +1056,7 @@
 
     .palette {
       flex-wrap: wrap;
-      max-height: 11rem;
-      overflow-y: auto;
+      overflow: visible;
     }
 
     .person-name {

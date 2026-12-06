@@ -119,7 +119,7 @@ export class PeerHostTransport {
     readonly signal: SignalServer | null,
   ) {}
 
-  start(): Promise<void> {
+  start(timeoutMs = 8_000): Promise<void> {
     this.stop();
     this.#destroyed = false;
     const id = peerIdFor(this.code);
@@ -148,7 +148,7 @@ export class PeerHostTransport {
       const peer = new Peer(id, peerOptions(this.signal));
       this.#peer = peer;
 
-      timer = setTimeout(() => fail(new Error('Сигнальный сервер не отвечает. Проверьте интернет.')), 12_000);
+      timer = setTimeout(() => fail(new Error('Сигнальный сервер не отвечает. Проверьте интернет.')), timeoutMs);
 
       peer.on('open', () => {
         if (settled) return;

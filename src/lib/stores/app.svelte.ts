@@ -6,7 +6,7 @@ import {
   storageKeys,
   writeLocal,
 } from '../storage';
-import { generateRoomCode } from '../utils';
+import { generateRoomCode, normalizeRoomCode } from '../utils';
 
 export type ToastTone = 'success' | 'error' | 'info';
 export type Toast = { id: number; text: string; tone: ToastTone };
@@ -88,11 +88,12 @@ class AppStore {
     return this.sessions.find((session) => session.code === upper);
   }
 
-  createSession(test: Test): Session {
-    let code = generateRoomCode();
+  createSession(test: Test, options: { code?: string } = {}): Session {
+    let code = options.code ? normalizeRoomCode(options.code) : generateRoomCode('c');
     let guard = 0;
     while (this.sessions.some((session) => session.code === code) && guard < 50) {
-      code = generateRoomCode();
+      const prefix = /^[CXW]-/.test(code) ? code[0].toLowerCase() : 'c';
+      code = generateRoomCode(prefix);
       guard += 1;
     }
     const session: Session = {

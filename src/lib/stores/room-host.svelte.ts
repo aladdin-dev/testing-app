@@ -15,9 +15,17 @@ import {
   type ResultMessage,
   type WelcomeMessage,
 } from '../p2p/protocol';
-import { normalizeName } from '../utils';
+import { normalizeName, generateRoomCode } from '../utils';
+import {
+  nextServerKey,
+  serverKeyOf,
+  serverLabel,
+  serverSignal,
+  isReserveServer,
+  type ServerKey,
+} from '../p2p/signaling';
 
-export type RoomHostState = 'starting' | 'online' | 'offline' | 'closed';
+export type RoomHostState = 'starting' | 'online' | 'offline' | 'closed' | 'switching';
 
 const HELLO_TIMEOUT = 15_000;
 const DISCONNECT_DISQUALIFY_MS = 45_000;
@@ -36,6 +44,11 @@ export class RoomHost {
   localReady = $state(false);
   signalLabel = $state('облако PeerJS');
   connectedPeers = $state(0);
+  serverKey = $state<ServerKey>('c');
+  serverName = $state('облако PeerJS');
+  reserveNotice = $state<string | null>(null);
+  /** Код новой комнаты после автоматического переключения на резервный сервер. */
+  nextCode = $state<string | null>(null);
 
   #peer: PeerHostTransport | null = null;
   #local: LocalHostTransport | null = null;
@@ -69,25 +82,45 @@ export class RoomHost {
       return;
     }
 
-    this.signalLabel = app.settings.signal?.host ?? 'облако PeerJS';
+    const customSignal = app.settings.signal;
+    this.serverKey = serverKeyOf(this.code);
+    this.serverName = customSignal?.host ?? serverLabel(this.serverKey);
+    this.signalLabel = this.serverName;
+    this.reserveNotice = customSignal
+      ? `Используется свой сервер сигнализации ${customSignal.host}. Ученикам нужна ссылка или QR-код.`
+      : isReserveServer(this.serverKey)
+        ? `Облако PeerJS недоступно в этой сети, поэтому используется ${serverLabel(this.serverKey)}.`
+        : null;
 
     this.#local = new LocalHostTransport(this.code);
     this.#local.onLink = (link) => this.#acceptLink(link);
     this.localReady = this.#local.start();
 
-    this.#peer = new PeerHostTransport(this.code, app.settings.signal);
+    if (!navigator.onLine) {
+      this.state = 'offline';
+      this.error = 'Нет подключения к интернету. Ученики на этом устройстве могут подключиться локально.';
+      this.#startWatchdog();
+      this.#starting = false;
+      return;
+    }
+
+    this.#peer = new PeerHostTransport(this.code, customSignal ?? serverSignal(this.serverKey));
     this.#peer.onLink = (link) => this.#acceptLink(link);
     this.#peer.onError = (message) => {
       this.error = message;
     };
 
     try {
-      await this.#peer.start();
+      await this.#peer.start(8_000);
       if (this.#destroyed) return;
       this.state = 'online';
       this.error = null;
     } catch (error) {
       if (this.#destroyed) return;
+      if (this.#switchToFallback()) {
+        this.#starting = false;
+        return;
+      }
       this.state = 'offline';
       this.error = error instanceof Error ? error.message : 'Не удалось открыть комнату';
     }
@@ -96,24 +129,54 @@ export class RoomHost {
     this.#starting = false;
   }
 
-  /** Повторная попытка открыть комнату в облаке сигнализации. */
+  /**
+   * Пробует следующий резервный сервер. Код комнаты меняется, а префикс кода
+   * (X-/W-) сообщает ученикам, к какому серверу подключаться.
+   */
+  #switchToFallback(): boolean {
+    if (app.settings.signal || !this.session) return false;
+    if (this.session.participants.length > 0) return false;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+    const next = nextServerKey(this.serverKey);
+    if (!next) return false;
+
+    const oldCode = this.code;
+    const created = app.createSession(this.session.test, { code: generateRoomCode(next) });
+    if (this.session.participants.length === 0) app.deleteSession(oldCode);
+
+    this.serverKey = next;
+    this.serverName = serverLabel(next);
+    this.signalLabel = this.serverName;
+    this.reserveNotice = `Облако PeerJS недоступно в этой сети, поэтому используется ${serverLabel(next)}.`;
+    this.nextCode = created.code;
+    this.state = 'switching';
+    this.error = null;
+    return true;
+  }
+
+  /** Повторная попытка открыть комнату на текущем сервере сигнализации. */
   async retrySignaling(): Promise<void> {
     if (this.#starting) return;
     this.#starting = true;
     this.state = 'starting';
     this.error = null;
     this.#peer?.stop();
-    const peer = new PeerHostTransport(this.code, app.settings.signal);
+    const customSignal = app.settings.signal;
+    const peer = new PeerHostTransport(this.code, customSignal ?? serverSignal(this.serverKey));
     peer.onLink = (link) => this.#acceptLink(link);
     peer.onError = (message) => {
       this.error = message;
     };
     this.#peer = peer;
     try {
-      await peer.start();
+      await peer.start(8_000);
       this.state = 'online';
       this.error = null;
     } catch (error) {
+      if (this.#switchToFallback()) {
+        this.#starting = false;
+        return;
+      }
       this.state = 'offline';
       this.error = error instanceof Error ? error.message : 'Не удалось открыть комнату';
     }

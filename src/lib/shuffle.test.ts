@@ -96,6 +96,11 @@ describe('parseHash', () => {
     expect(withQuery.route).toEqual({ name: 'join', code: 'A7K2Q9' });
   });
 
+  it('распознаёт код с префиксом резервного сервера', () => {
+    expect(parseHash('#/join/x-a7k2q9').route).toEqual({ name: 'join', code: 'X-A7K2Q9' });
+    expect(parseHash('#/room/w-a7k2q9').route).toEqual({ name: 'room', code: 'W-A7K2Q9' });
+  });
+
   it('читает параметр сигнального сервера', () => {
     const parsed = parseHash('#/join/ABC123?s=abc');
     expect(parsed.query.get('s')).toBe('abc');

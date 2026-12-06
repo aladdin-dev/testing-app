@@ -16,21 +16,26 @@ export function uid(prefix = 'id'): string {
   return `${prefix}_${Date.now().toString(36)}_${randomString(7)}`;
 }
 
-/** Код комнаты, который удобно диктовать: 6 символов, без похожих букв. */
-export function generateRoomCode(): string {
-  return randomString(6, CODE_ALPHABET);
+/** Код комнаты: префикс сервера + 6 символов, без похожих букв. */
+export function generateRoomCode(serverKey = 'c'): string {
+  return `${serverKey.toUpperCase()}-${randomString(6, CODE_ALPHABET)}`;
 }
 
-/** Нормализует введённый код: верхний регистр, без пробелов и дефисов. */
+/** Нормализует введённый код: верхний регистр, дефис, без лишних символов. */
 export function normalizeRoomCode(raw: string): string {
-  return String(raw ?? '')
+  let value = String(raw ?? '')
     .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '')
-    .slice(0, 8);
+    .replace(/[^A-Z0-9-]/g, '')
+    .slice(0, 10)
+    .replace(/-+/g, '-');
+  if (value.startsWith('-')) value = value.slice(1);
+  // «X7K2Q9» → «X-7K2Q9», но старый 6-символьный код не трогаем.
+  if (/^[CXW][A-Z0-9]{6,8}$/.test(value)) value = `${value[0]}-${value.slice(1)}`;
+  return value;
 }
 
 export function isValidRoomCode(code: string): boolean {
-  return /^[A-Z0-9]{4,8}$/.test(code);
+  return /^[A-Z0-9]{4,8}$/.test(code) || /^[CXW]-[A-Z0-9]{4,8}$/.test(code);
 }
 
 export function initials(name: string): string {

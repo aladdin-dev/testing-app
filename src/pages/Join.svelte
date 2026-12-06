@@ -4,6 +4,7 @@
   import { router } from '../lib/router.svelte';
   import { app } from '../lib/stores/app.svelte';
   import { decodeSignal } from '../lib/invite';
+  import { serverKeyOf, serverLabel } from '../lib/p2p/signaling';
   import { isValidRoomCode, normalizeRoomCode } from '../lib/utils';
   import TopBar from '../lib/components/TopBar.svelte';
   import Icon from '../lib/components/Icon.svelte';
@@ -36,6 +37,9 @@
   });
 
   const normalizedCode = $derived(normalizeRoomCode(codeInput));
+  const signalingLabel = $derived(
+    signalFromLink?.host ?? serverLabel(serverKeyOf(normalizedCode)),
+  );
   const namesValid = $derived(firstName.trim().length >= 2 && lastName.trim().length >= 2);
   const activeTest = $derived(
     Boolean(session?.test && session?.layout && (session.phase === 'testing' || session.phase === 'reconnecting')),
@@ -65,7 +69,7 @@
     const targetCode = normalizedCode;
 
     if (!isValidRoomCode(targetCode)) {
-      localError = 'Введите код комнаты из 4–8 символов. Например, A7K2Q9.';
+      localError = 'Введите код комнаты, например C-A7K2Q9.';
       return;
     }
     if (!namesValid) {
@@ -205,6 +209,7 @@
             Код <b class="mono">{session.code}</b> · ищем учителя и получаем вопросы. Обычно это
             занимает несколько секунд.
           </p>
+          <p class="tiny muted">Сервер сигнализации: {signalingLabel}</p>
           <div class="connecting-hint">
             <Icon name="info" size={15} />
             Не закрывайте страницу. Если учитель ещё не открыл комнату, подключение не удастся.
@@ -222,6 +227,7 @@
             <li><Icon name="check" size={14} /> Учитель открыл комнату и не закрыл вкладку</li>
             <li><Icon name="check" size={14} /> На устройстве есть интернет</li>
           </ul>
+          <p class="tiny muted">Сервер сигнализации: {signalingLabel}</p>
 
           <div class="error-actions">
             <button class="btn btn-primary" type="button" onclick={retry}>
@@ -278,14 +284,16 @@
               <input
                 class="input input-code"
                 bind:value={codeInput}
-                maxlength="8"
+                maxlength="10"
                 inputmode="text"
                 autocapitalize="characters"
                 autocomplete="off"
                 spellcheck="false"
-                placeholder="A7K2Q9"
+                placeholder="C-A7K2Q9"
               />
-              <span class="hint">6 символов, которые показывает учитель. Можно открыть ссылку — код подставится сам.</span>
+              <span class="hint">
+                Код с дефисом, например C-A7K2Q9. Можно открыть ссылку — код подставится сам.
+              </span>
             </label>
           </div>
 

@@ -37,7 +37,7 @@ export function buildInviteLink(code: string, signal: SignalServer | null): stri
 }
 
 export function inviteCodeFromUrl(hash: string): string | null {
-  const match = /^#\/join\/([A-Za-z0-9]{4,8})/.exec(hash);
+  const match = /^#\/join\/([A-Za-z0-9-]{4,12})/.exec(hash);
   return match ? match[1].toUpperCase() : null;
 }
 
