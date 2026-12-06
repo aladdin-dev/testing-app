@@ -7,6 +7,7 @@ import {
   writeLocal,
 } from '../storage';
 import { generateRoomCode, normalizeRoomCode } from '../utils';
+import { evaluateAnswers } from '../grading';
 
 export type ToastTone = 'success' | 'error' | 'info';
 export type Toast = { id: number; text: string; tone: ToastTone };
@@ -33,6 +34,8 @@ export type StudentAggregate = {
 };
 
 const MAX_SESSIONS = 40;
+/** Комната живёт не дольше урока: восстановиться можно в течение часа. */
+export const ROOM_TTL_MS = 60 * 60 * 1000;
 
 /**
  * Единое хранилище приложения. Всё живёт в localStorage на устройстве:
@@ -44,6 +47,8 @@ class AppStore {
   settings = $state<Settings>({ teacherName: '', signal: null });
   toast = $state<Toast | null>(null);
   ready = $state(false);
+  /** Тикер, чтобы баннер «Вернуться в комнату» сам скрывался через час. */
+  clock = $state(Date.now());
 
   #saveTimer: ReturnType<typeof setTimeout> | null = null;
   #toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -55,7 +60,12 @@ class AppStore {
     this.sessions = loadSessions();
     this.settings = loadSettings();
     this.#pruneSessions();
+    if (this.#expireRooms()) this.saveSessionsNow();
     this.ready = true;
+    window.setInterval(() => {
+      this.clock = Date.now();
+      if (this.#expireRooms()) this.saveSessionsNow();
+    }, 30_000);
   }
 
   /* ------------------------------ тесты ------------------------------ */
@@ -88,18 +98,86 @@ class AppStore {
     return this.sessions.find((session) => session.code === upper);
   }
 
+  /** В комнате есть ученики, которые ещё проходят тест или потеряли связь. */
+  hasActiveParticipants(session: Session): boolean {
+    return session.participants.some(
+      (participant) => participant.status === 'testing' || participant.status === 'left',
+    );
+  }
+
+  /**
+   * Комната, в которую имеет смысл возвращаться: не завершена, открыта меньше
+   * часа и в ней остались ученики. Именно такие комнаты показываются учителю.
+   */
+  resumableSession(): Session | undefined {
+    return this.sessions.find(
+      (session) =>
+        !session.endedAt &&
+        this.clock - session.createdAt < ROOM_TTL_MS &&
+        this.hasActiveParticipants(session),
+    );
+  }
+
+  /** Закрывает устаревшую комнату: незавершённые попытки получают «Тест прерван». */
+  expireRoom(code: string): boolean {
+    const session = this.findSession(code);
+    if (!session || session.endedAt) return false;
+    this.#expireSession(session, Date.now());
+    this.saveSessionsNow();
+    return true;
+  }
+
+  #expireSession(session: Session, now: number): void {
+    for (const participant of session.participants) {
+      if (participant.status !== 'testing' && participant.status !== 'left') continue;
+      const evaluation = evaluateAnswers(session.test, participant.answers, participant.layout);
+      participant.status = 'disqualified';
+      participant.finishedAt = now;
+      participant.result = {
+        percent: evaluation.percent,
+        grade: 2,
+        correctCount: evaluation.correctCount,
+        total: evaluation.total,
+        unanswered: evaluation.unanswered,
+        reason: 'left',
+        finishedAt: now,
+      };
+      participant.violations.push({ kind: 'left-page', at: now });
+    }
+    session.endedAt = now;
+  }
+
+  #expireRooms(): boolean {
+    const now = Date.now();
+    let changed = false;
+    for (const session of this.sessions) {
+      if (session.endedAt) continue;
+      if (now - session.createdAt < ROOM_TTL_MS) continue;
+      this.#expireSession(session, now);
+      changed = true;
+    }
+    return changed;
+  }
+
   createSession(test: Test, options: { code?: string } = {}): Session {
-    let code = options.code ? normalizeRoomCode(options.code) : generateRoomCode('c');
+    // Комнат должно быть не больше одной: пустые и устаревшие открытые сессии закрываем.
+    this.#expireRooms();
+    const now = Date.now();
+    for (const existing of this.sessions) {
+      if (!existing.endedAt && !this.hasActiveParticipants(existing)) existing.endedAt = now;
+    }
+
+    let code = options.code ? normalizeRoomCode(options.code) : generateRoomCode('x');
     let guard = 0;
     while (this.sessions.some((session) => session.code === code) && guard < 50) {
-      const prefix = /^[CXW]-/.test(code) ? code[0].toLowerCase() : 'c';
+      const prefix = /^W-/i.test(code) ? 'w' : 'x';
       code = generateRoomCode(prefix);
       guard += 1;
     }
     const session: Session = {
       code,
       test: structuredClone($state.snapshot(test)) as Test,
-      createdAt: Date.now(),
+      createdAt: now,
       participants: [],
     };
     this.sessions = [session, ...this.sessions];

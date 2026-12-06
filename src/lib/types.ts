@@ -93,7 +93,7 @@ export type SignalServer = {
 
 export type Settings = {
   teacherName: string;
-  /** null — официальное облако PeerJS */
+  /** null — стандартные серверы xfenix.ru / резервный брокер */
   signal: SignalServer | null;
 };
 

@@ -120,18 +120,6 @@
             <Icon name="info" size={15} />
             Это тренажёр: ответы, оценки и действия здесь не сохраняются и не передаются учителю.
           </p>
-
-          <div class="demo-switch">
-            <span class="demo-switch-label">Перейти в приложение:</span>
-            <a class="btn btn-secondary btn-sm" href="#/join">
-              <Icon name="user" size={15} />
-              Я ученик
-            </a>
-            <a class="btn btn-secondary btn-sm" href="#/admin">
-              <Icon name="settings" size={15} />
-              Я учитель
-            </a>
-          </div>
         </div>
 
         <aside class="demo-side">
@@ -287,23 +275,6 @@
     color: var(--muted);
   }
 
-  .demo-switch {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-    margin-top: 1.5rem;
-    padding-top: 1.2rem;
-    border-top: 1px dashed var(--line-strong);
-  }
-
-  .demo-switch-label {
-    font-size: 0.78rem;
-    color: var(--muted);
-    font-weight: 600;
-    margin-right: 0.2rem;
-  }
-
   /* -------------------------------- сайд -------------------------------- */
 
   .demo-side {
@@ -401,12 +372,8 @@
   }
 
   @media (max-width: 560px) {
-    .demo-switch .btn {
-      flex: 1;
-    }
-
-    .demo-switch-label {
-      width: 100%;
+    .demo-intro {
+      gap: 0.8rem;
     }
   }
 </style>

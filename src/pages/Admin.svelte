@@ -44,11 +44,30 @@
       ? students.filter((student) => student.name.toLowerCase().includes(search.trim().toLowerCase()))
       : students,
   );
-  const activeSession = $derived(
-    app.sessions.find(
-      (session) => !session.endedAt && Date.now() - session.createdAt < 6 * 60 * 60 * 1000,
-    ) ?? null,
+  const resumable = $derived(app.resumableSession() ?? null);
+  const resumableStudents = $derived(
+    resumable
+      ? resumable.participants.filter(
+          (participant) => participant.status === 'testing' || participant.status === 'left',
+        ).length
+      : 0,
   );
+
+  function requestStart(test: Test): void {
+    const active = app.resumableSession();
+    if (active) {
+      const waiting = active.participants.filter(
+        (participant) => participant.status === 'testing' || participant.status === 'left',
+      ).length;
+      app.showToast(
+        `Сначала вернитесь в комнату ${active.code}: в ней ещё ${waiting} ${plural(waiting, 'ученик', 'ученика', 'учеников')}`,
+        'error',
+      );
+      router.navigate(`/room/${active.code}`);
+      return;
+    }
+    dialog = { kind: 'start-test', test };
+  }
 
   function openSettings(): void {
     const signal = app.settings.signal;
@@ -85,7 +104,7 @@
         : null,
     });
     settingsOpen = false;
-    app.showToast(signalEnabled ? 'Свой сервер сигнализации сохранён' : 'Используется облако PeerJS', 'success');
+    app.showToast(signalEnabled ? 'Свой сервер сигнализации сохранён' : 'Используется PeerJS-сервер xfenix.ru', 'success');
   }
 
   function confirmAction(): void {
@@ -102,6 +121,12 @@
     if (current.kind === 'start-test') {
       if (current.test.questions.length === 0) {
         app.showToast('В тесте нет вопросов', 'error');
+        return;
+      }
+      const active = app.resumableSession();
+      if (active) {
+        app.showToast(`Сначала завершите комнату ${active.code}`, 'error');
+        router.navigate(`/room/${active.code}`);
         return;
       }
       const session = app.createSession(current.test);
@@ -213,17 +238,18 @@
       </div>
     </header>
 
-    {#if activeSession}
-      <a class="room-banner" href={`#/room/${activeSession.code}`}>
+    {#if resumable}
+      <a class="room-banner" href={`#/room/${resumable.code}`}>
         <span class="room-banner-icon"><Icon name="wifi" size={18} /></span>
         <div class="room-banner-text">
-          <b>Комната {activeSession.code} открыта</b>
+          <b>Вернуться в комнату {resumable.code}</b>
           <span>
-            {activeSession.test.title} · {activeSession.participants.length}
-            {plural(activeSession.participants.length, 'участник', 'участника', 'участников')}
+            {resumable.test.title} · {resumableStudents}
+            {plural(resumableStudents, 'ученик ждёт', 'ученика ждут', 'учеников ждут')}
+            · доступна 1 час
           </span>
         </div>
-        <span class="btn btn-secondary btn-sm">Открыть комнату</span>
+        <span class="btn btn-primary btn-sm">Вернуться в комнату</span>
       </a>
     {/if}
 
@@ -291,7 +317,7 @@
                 <button
                   class="btn btn-primary btn-sm"
                   type="button"
-                  onclick={() => (dialog = { kind: 'start-test', test })}
+                  onclick={() => requestStart(test)}
                 >
                   <Icon name="play" size={15} />
                   Начать тест
@@ -538,7 +564,8 @@
     <section class="settings-section">
       <h3>Сервер сигнализации</h3>
       <p class="hint">
-        По умолчанию используется облако PeerJS. Для школы можно поднять свой PeerServer
+        По умолчанию используется PeerJS-сервер xfenix.ru (облако PeerJS исключено:
+        в российских сетях оно отдаёт 403). Для школы можно поднять свой PeerServer
         (<span class="mono">npx peerjs --port 9000 --path /</span>) и указать его здесь.
         Адрес автоматически попадёт в ссылку для учеников.
       </p>

@@ -8,6 +8,7 @@
   import Demo from './pages/Demo.svelte';
   import NotFound from './pages/NotFound.svelte';
   import Toaster from './lib/components/Toaster.svelte';
+  import Modal from './lib/components/Modal.svelte';
 
   const route = $derived(router.route);
 
@@ -40,3 +41,29 @@
 {:else}
   <NotFound />
 {/if}
+
+<Modal
+  open={Boolean(router.guard && router.pendingPath)}
+  title={router.guard?.title ?? 'Покинуть страницу?'}
+  size="sm"
+  onclose={() => router.cancelGuard()}
+>
+  <p class="guard-text">{router.guard?.message}</p>
+  {#snippet footer()}
+    <button class="btn btn-secondary" type="button" onclick={() => router.cancelGuard()}>
+      {router.guard?.cancelLabel ?? 'Остаться'}
+    </button>
+    <button class="btn btn-danger" type="button" onclick={() => router.confirmGuard()}>
+      {router.guard?.confirmLabel ?? 'Выйти'}
+    </button>
+  {/snippet}
+</Modal>
+
+<style>
+  .guard-text {
+    padding: 0.2rem 0 0.7rem;
+    font-size: 0.92rem;
+    line-height: 1.55;
+    color: var(--ink-2);
+  }
+</style>

@@ -37,7 +37,7 @@ export type SavedAttempt = {
 };
 
 const WELCOME_TIMEOUT = 15_000;
-const MAX_RETRIES = 12;
+const MAX_RETRIES = 60;
 
 /**
  * Клиент ученика: ищет комнату учителя, получает тест, отправляет прогресс

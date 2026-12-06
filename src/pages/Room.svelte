@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import QRCode from 'qrcode';
   import { app } from '../lib/stores/app.svelte';
   import { RoomHost } from '../lib/stores/room-host.svelte';
@@ -42,7 +42,6 @@
   let qrDataUrl = $state('');
   let qrLoading = $state(false);
   let endOpen = $state(false);
-  let leaveOpen = $state(false);
   let resultOpen = $state(false);
   let resultView = $state<{
     participant: Participant;
@@ -50,17 +49,46 @@
     rect: DOMRect | null;
   } | null>(null);
 
+  const hasActiveStudents = $derived(
+    participants.some(
+      (participant) => participant.status === 'testing' || participant.status === 'left',
+    ),
+  );
+
   onMount(() => {
     void host.start();
     return () => host.destroy();
   });
 
+  onDestroy(() => router.clearGuard());
+
   $effect(() => {
     const next = host.nextCode;
     if (!next) return;
-    app.showToast('Облако PeerJS недоступно — переключаемся на резервный сервер', 'info');
+    app.showToast('Сервер xfenix.ru недоступен — переключаемся на резервный брокер', 'info');
     router.navigate(`/room/${next}`, { replace: true });
   });
+
+  $effect(() => {
+    if (session && !session.endedAt && hasActiveStudents) {
+      router.setGuard({
+        title: 'Выйти из комнаты?',
+        message:
+          'Ученики ещё проходят тест. Комната сохранится ещё на час: вы сможете вернуться к ней из панели учителя, а ученики переподключатся.',
+        confirmLabel: 'Выйти',
+        cancelLabel: 'Остаться',
+        exitPath: '/admin',
+      });
+    } else {
+      router.clearGuard();
+    }
+  });
+
+  function handleBeforeUnload(event: BeforeUnloadEvent): void {
+    if (!(session && !session.endedAt && hasActiveStudents)) return;
+    event.preventDefault();
+    event.returnValue = '';
+  }
 
   async function showQr(): Promise<void> {
     qrOpen = true;
@@ -112,21 +140,6 @@
     resultOpen = true;
   }
 
-  function tryLeave(): void {
-    if (session && !session.endedAt && participants.length > 0) {
-      leaveOpen = true;
-      return;
-    }
-    host.destroy();
-    router.navigate('/admin');
-  }
-
-  function confirmLeave(): void {
-    leaveOpen = false;
-    host.destroy();
-    router.navigate('/admin');
-  }
-
   function endForAll(): void {
     host.endForAll();
     endOpen = false;
@@ -150,8 +163,13 @@
   }
 </script>
 
+<svelte:window onbeforeunload={handleBeforeUnload} />
+
 <div class="page room-page">
-  <TopBar back={{ label: 'К тестам', onclick: tryLeave }} chip={session?.endedAt ? 'Тест завершён' : 'Комната'}>
+  <TopBar
+    back={{ label: 'К тестам', onclick: () => router.navigate('/admin') }}
+    chip={session?.endedAt ? 'Тест завершён' : 'Комната'}
+  >
     <span class="status-pill status-{host.state}">
       <span class="status-dot"></span>
       {host.state === 'online'
@@ -179,22 +197,6 @@
         <a class="btn btn-primary" href="#/admin">Вернуться к тестам</a>
       </div>
     {:else}
-      {#if host.reserveNotice}
-        <div class="alert alert-info room-alert reserve-alert">
-          <Icon name={host.state === 'switching' ? 'refresh' : 'wifi'} size={18} />
-          <div class="alert-body">
-            <b>
-              {host.state === 'switching'
-                ? 'Переключаемся на резервный сервер…'
-                : app.settings.signal
-                  ? 'Свой сервер сигнализации'
-                  : 'Резервная сигнализация'}
-            </b>
-            <p>{host.reserveNotice}</p>
-          </div>
-        </div>
-      {/if}
-
       <section class="room-hero">
         <div class="room-hero-main">
           <div class="hero-topline">
@@ -211,6 +213,13 @@
             {test?.questions.length}
             {plural(test?.questions.length ?? 0, 'вопрос', 'вопроса', 'вопросов')} ·
             {timerLabel()} · {test?.description || 'Без описания'}
+          </p>
+          <p class="room-signaling">
+            <Icon name="wifi" size={13} />
+            <span>Сигнализация: {host.serverName}</span>
+            {#if app.settings.signal}
+              <span class="muted">· ученикам нужна ссылка или QR-код</span>
+            {/if}
           </p>
 
           <div class="room-code-block">
@@ -274,9 +283,11 @@
                 <Icon name="refresh" size={14} />
                 Повторить
               </button>
-              <button class="btn btn-ghost btn-sm" type="button" onclick={recreateRoom}>
-                Новая комната
-              </button>
+              {#if !hasActiveStudents}
+                <button class="btn btn-ghost btn-sm" type="button" onclick={recreateRoom}>
+                  Новая комната
+                </button>
+              {/if}
             </div>
             {#if host.localReady}
               <p class="tiny muted">
@@ -284,7 +295,7 @@
               </p>
             {/if}
             <p class="tiny muted">
-              Если облако недоступно, укажите свой PeerServer в настройках панели учителя — его адрес
+              Если сервер недоступен, укажите свой PeerServer в настройках панели учителя — его адрес
               автоматически попадёт в ссылку для учеников.
             </p>
           </div>
@@ -463,20 +474,6 @@
   {/snippet}
 </Modal>
 
-<Modal open={leaveOpen} title="Выйти из комнаты?" size="sm" onclose={() => (leaveOpen = false)}>
-  <div class="dialog-body">
-    <span class="dialog-icon warning"><Icon name="logout" size={22} /></span>
-    <p>
-      Ученики потеряют связь с комнатой и не смогут получать вопросы, пока вы не вернётесь.
-      Результаты уже закончивших сохранятся.
-    </p>
-  </div>
-  {#snippet footer()}
-    <button class="btn btn-secondary" type="button" onclick={() => (leaveOpen = false)}>Остаться</button>
-    <button class="btn btn-danger" type="button" onclick={confirmLeave}>Выйти</button>
-  {/snippet}
-</Modal>
-
 <Modal
   open={resultOpen}
   title={resultView?.participant.name ?? 'Результат'}
@@ -642,6 +639,21 @@
     font-size: 0.9rem;
   }
 
+  .room-signaling {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+    margin-top: 0.35rem;
+    font-size: 0.72rem;
+    color: var(--muted);
+  }
+
+  .room-signaling :global(svg) {
+    color: var(--teal);
+    flex: none;
+  }
+
   .room-code-block {
     margin-top: 1.2rem;
     padding: 0.9rem 1rem;
@@ -771,12 +783,6 @@
 
   .room-alert {
     align-items: flex-start;
-  }
-
-  .reserve-alert {
-    background: linear-gradient(100deg, #eef6ff, #eefbf8);
-    border-color: #cfe0f8;
-    color: var(--info-ink);
   }
 
   .alert-body {
@@ -1140,11 +1146,6 @@
   .dialog-icon.danger {
     background: var(--danger-soft);
     color: var(--danger);
-  }
-
-  .dialog-icon.warning {
-    background: var(--amber-soft);
-    color: var(--amber);
   }
 
   /* ------------------------------ адаптив ------------------------------- */

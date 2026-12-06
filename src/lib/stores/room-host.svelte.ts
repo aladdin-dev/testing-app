@@ -21,7 +21,6 @@ import {
   serverKeyOf,
   serverLabel,
   serverSignal,
-  isReserveServer,
   type ServerKey,
 } from '../p2p/signaling';
 
@@ -42,11 +41,10 @@ export class RoomHost {
   state = $state<RoomHostState>('starting');
   error = $state<string | null>(null);
   localReady = $state(false);
-  signalLabel = $state('облако PeerJS');
+  signalLabel = $state('xfenix.ru');
   connectedPeers = $state(0);
-  serverKey = $state<ServerKey>('c');
-  serverName = $state('облако PeerJS');
-  reserveNotice = $state<string | null>(null);
+  serverKey = $state<ServerKey>('x');
+  serverName = $state('xfenix.ru');
   /** Код новой комнаты после автоматического переключения на резервный сервер. */
   nextCode = $state<string | null>(null);
 
@@ -81,16 +79,18 @@ export class RoomHost {
       this.#starting = false;
       return;
     }
+    if (Date.now() - session.createdAt > 60 * 60 * 1000) {
+      app.expireRoom(this.code);
+      this.state = 'closed';
+      this.error = 'Комната открыта больше часа назад. Начните новый тест.';
+      this.#starting = false;
+      return;
+    }
 
     const customSignal = app.settings.signal;
     this.serverKey = serverKeyOf(this.code);
     this.serverName = customSignal?.host ?? serverLabel(this.serverKey);
     this.signalLabel = this.serverName;
-    this.reserveNotice = customSignal
-      ? `Используется свой сервер сигнализации ${customSignal.host}. Ученикам нужна ссылка или QR-код.`
-      : isReserveServer(this.serverKey)
-        ? `Облако PeerJS недоступно в этой сети, поэтому используется ${serverLabel(this.serverKey)}.`
-        : null;
 
     this.#local = new LocalHostTransport(this.code);
     this.#local.onLink = (link) => this.#acceptLink(link);
@@ -147,7 +147,6 @@ export class RoomHost {
     this.serverKey = next;
     this.serverName = serverLabel(next);
     this.signalLabel = this.serverName;
-    this.reserveNotice = `Облако PeerJS недоступно в этой сети, поэтому используется ${serverLabel(next)}.`;
     this.nextCode = created.code;
     this.state = 'switching';
     this.error = null;
@@ -562,6 +561,17 @@ export class RoomHost {
     this.#peer = null;
     this.#local?.destroy();
     this.#local = null;
-    app.saveSessionsNow();
+
+    const session = this.session;
+    if (session && !session.endedAt) {
+      // Если в комнате не осталось активных учеников, нет смысла её хранить.
+      if (app.hasActiveParticipants(session)) {
+        app.saveSessionsNow();
+      } else {
+        app.endSession(session.code);
+      }
+    } else {
+      app.saveSessionsNow();
+    }
   }
 }

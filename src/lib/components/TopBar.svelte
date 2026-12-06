@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte';
   import Logo from './Logo.svelte';
   import Icon from './Icon.svelte';
+  import { theme } from '../theme.svelte';
 
   let {
     back = null,
@@ -43,6 +44,15 @@
     {/if}
 
     <div class="topbar-right">
+      <button
+        class="btn btn-ghost btn-sm btn-icon theme-button"
+        type="button"
+        aria-label={theme.theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
+        title={theme.theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
+        onclick={() => theme.toggle()}
+      >
+        <Icon name={theme.theme === 'dark' ? 'sun' : 'moon'} size={16} />
+      </button>
       {@render children?.()}
     </div>
   </div>
@@ -53,6 +63,14 @@
     display: flex;
     justify-content: center;
     min-width: 0;
+  }
+
+  .theme-button {
+    color: var(--muted);
+  }
+
+  .theme-button:hover {
+    color: var(--primary);
   }
 
   @media (max-width: 980px) {

@@ -17,7 +17,7 @@ export function uid(prefix = 'id'): string {
 }
 
 /** Код комнаты: префикс сервера + 6 символов, без похожих букв. */
-export function generateRoomCode(serverKey = 'c'): string {
+export function generateRoomCode(serverKey = 'x'): string {
   return `${serverKey.toUpperCase()}-${randomString(6, CODE_ALPHABET)}`;
 }
 

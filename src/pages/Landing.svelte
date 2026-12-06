@@ -1,6 +1,7 @@
 <script lang="ts">
   import Logo from '../lib/components/Logo.svelte';
   import Icon from '../lib/components/Icon.svelte';
+  import { theme } from '../lib/theme.svelte';
 </script>
 
 <div class="page landing">
@@ -8,6 +9,15 @@
     <div class="container landing-nav">
       <Logo />
       <nav class="landing-links">
+        <button
+          class="btn btn-ghost btn-sm btn-icon"
+          type="button"
+          aria-label={theme.theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
+          title={theme.theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
+          onclick={() => theme.toggle()}
+        >
+          <Icon name={theme.theme === 'dark' ? 'sun' : 'moon'} size={16} />
+        </button>
         <a class="btn btn-ghost btn-sm" href="#/demo">
           <Icon name="sparkles" size={15} />
           <span class="nav-label">Демо-режим</span>
@@ -60,7 +70,7 @@
             <span>серверов и БД</span>
           </div>
           <div>
-            <b>10 сек</b>
+            <b>15 сек</b>
             <span>контроль ухода</span>
           </div>
           <div>
@@ -141,7 +151,7 @@
       <article class="feature">
         <span class="feature-icon amber"><Icon name="shield" size={20} /></span>
         <h3>Контроль списывания</h3>
-        <p>Запрет копирования, предупреждение при уходе и автоматическое завершение через 10 секунд.</p>
+        <p>Запрет копирования, предупреждение при уходе и автоматическое завершение через 15 секунд.</p>
       </article>
       <article class="feature">
         <span class="feature-icon success"><Icon name="chart" size={20} /></span>

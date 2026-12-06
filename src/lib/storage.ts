@@ -8,7 +8,7 @@ import type {
   Test,
   Violation,
 } from './types';
-import { normalizeName } from './utils';
+import { isValidRoomCode, normalizeName } from './utils';
 
 const PREFIX = 'testclass.v1';
 
@@ -188,7 +188,7 @@ function normalizeParticipant(raw: unknown): Participant | null {
 export function normalizeSession(raw: unknown): Session | null {
   if (!isRecord(raw)) return null;
   const code = text(raw.code).toUpperCase();
-  if (!/^[A-Z0-9]{4,8}$/.test(code)) return null;
+  if (!isValidRoomCode(code)) return null;
   const test = normalizeTest(raw.test);
   if (!test) return null;
   return {

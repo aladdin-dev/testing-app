@@ -34,6 +34,7 @@
   let answers = $state<AnswerMap>(JSON.parse(JSON.stringify(initialAnswers)) as AnswerMap);
   let current = $state(0);
   let hint = $state('');
+  let acceptLocked = $state(false);
   let finishing = $state(false);
   let showFinishDialog = $state(false);
   let showAwayDialog = $state(false);
@@ -73,6 +74,8 @@
     } else {
       answers[question.id] = [optionId];
     }
+    // Любое изменение ответа снова делает «Принять ответ» доступным.
+    acceptLocked = false;
     hint = '';
     onProgress?.($state.snapshot(answers), current);
   }
@@ -105,6 +108,7 @@
     const next = nextUnanswered(current);
     if (next === -1) {
       hint = 'Все вопросы отвечены. Нажмите «Закончить тест».';
+      acceptLocked = true;
       return;
     }
     goTo(next);
@@ -196,7 +200,7 @@
     const notifyLeave = () => {
       if (!('Notification' in window) || Notification.permission !== 'granted') return;
       const options: NotificationOptions = {
-        body: 'Если вы не вернётесь в течение 10 секунд, тест будет считаться непройденным.',
+        body: 'Если вы не вернётесь в течение 15 секунд, тест будет считаться непройденным.',
         tag: 'testclass-leave',
         icon: new URL('icon.svg', document.baseURI).href,
         requireInteraction: true,
@@ -239,7 +243,7 @@
         markViolation('left-page', away);
         hiddenSince = null;
         submit('left');
-      }, 10_000);
+      }, 15_000);
       releaseLock();
     };
 
@@ -252,7 +256,7 @@
         leaveTimer = null;
       }
       if (finishing) return;
-      if (away >= 10_000) {
+      if (away >= 15_000) {
         markViolation('left-page', away);
         submit('left');
         return;
@@ -418,7 +422,7 @@
                   {/if}
                   Закончить тест
                 </button>
-                <button class="btn btn-primary" type="button" onclick={acceptAnswer} disabled={finishing}>
+                <button class="btn btn-primary" type="button" onclick={acceptAnswer} disabled={finishing || acceptLocked}>
                   Принять ответ
                   <Icon name="arrow-right" size={16} />
                 </button>
@@ -460,7 +464,7 @@
       {#if enforcement}
         <p class="anti-cheat">
           <Icon name="shield" size={14} />
-          <span>Не покидайте страницу. Уход более 10 секунд — тест не пройден.</span>
+          <span>Не покидайте страницу. Уход более 15 секунд — тест не пройден.</span>
         </p>
       {/if}
     </aside>
@@ -495,7 +499,7 @@
   <div class="finish-dialog-info">
     <div class="finish-icon warning"><Icon name="eye" size={26} /></div>
     <p>
-      Вас не было <b>{awaySeconds} с</b>. Это зафиксировано. Если уйти более чем на 10 секунд, тест будет
+      Вас не было <b>{awaySeconds} с</b>. Это зафиксировано. Если уйти более чем на 15 секунд, тест будет
       считаться непройденным.
     </p>
   </div>

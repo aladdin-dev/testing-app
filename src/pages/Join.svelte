@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { StudentSession } from '../lib/stores/student.svelte';
   import { router } from '../lib/router.svelte';
   import { app } from '../lib/stores/app.svelte';
@@ -36,6 +36,34 @@
     return () => holder.session?.destroy();
   });
 
+  onDestroy(() => router.clearGuard());
+
+  $effect(() => {
+    const current = holder.session;
+    const active = Boolean(
+      current && (current.phase === 'testing' || current.phase === 'reconnecting'),
+    );
+    if (!active) {
+      router.clearGuard();
+      return;
+    }
+    router.setGuard({
+      title: 'Выйти из теста?',
+      message:
+        'Тест ещё не завершён. Если выйти сейчас, он будет засчитан как непройденный, а учитель увидит статус «Тест прерван».',
+      confirmLabel: 'Выйти из теста',
+      cancelLabel: 'Остаться',
+      exitPath: '/',
+      onConfirm: () => {
+        const currentSession = holder.session;
+        if (!currentSession?.test || currentSession.phase === 'finished') return;
+        currentSession.finish(currentSession.answers, 'left', [
+          { kind: 'left-page', at: Date.now() },
+        ]);
+      },
+    });
+  });
+
   const normalizedCode = $derived(normalizeRoomCode(codeInput));
   const signalingLabel = $derived(
     signalFromLink?.host ?? serverLabel(serverKeyOf(normalizedCode)),
@@ -69,7 +97,7 @@
     const targetCode = normalizedCode;
 
     if (!isValidRoomCode(targetCode)) {
-      localError = 'Введите код комнаты, например C-A7K2Q9.';
+      localError = 'Введите код комнаты, например X-A7K2Q9.';
       return;
     }
     if (!namesValid) {
@@ -289,10 +317,10 @@
                 autocapitalize="characters"
                 autocomplete="off"
                 spellcheck="false"
-                placeholder="C-A7K2Q9"
+                placeholder="X-A7K2Q9"
               />
               <span class="hint">
-                Код с дефисом, например C-A7K2Q9. Можно открыть ссылку — код подставится сам.
+                Код с дефисом, например X-A7K2Q9. Можно открыть ссылку — код подставится сам.
               </span>
             </label>
           </div>
@@ -335,7 +363,7 @@
             <ul class="rules-list">
               <li>
                 <Icon name="lock" size={15} />
-                <span><b>Не покидайте страницу</b> до конца теста. Уход более 10 секунд — тест считается непройденным.</span>
+                <span><b>Не покидайте страницу</b> до конца теста. Уход более 15 секунд — тест считается непройденным.</span>
               </li>
               <li>
                 <Icon name="lock" size={15} />
@@ -364,11 +392,9 @@
             </div>
             {#if permission === 'granted'}
               <span class="chip chip-success"><Icon name="check" size={13} /> Включены</span>
-            {:else if permission === 'denied'}
-              <span class="chip chip-danger">Заблокированы</span>
             {:else if permission === 'unsupported'}
               <span class="chip chip-muted">Не поддерживаются</span>
-            {:else}
+            {:else if permission === 'default'}
               <button class="btn btn-secondary btn-sm" type="button" onclick={requestNotifications}>
                 Разрешить уведомления
               </button>
@@ -379,7 +405,7 @@
             <input type="checkbox" bind:checked={rulesAccepted} />
             <span>
               Я ознакомился(ась) с правилами и понимаю, что при уходе со страницы более чем на
-              10 секунд тест будет считаться непройденным.
+              15 секунд тест будет считаться непройденным.
             </span>
           </label>
 

@@ -12,6 +12,22 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="apple-touch-icon" href="./icon-192.png" />
     <title>Тест-класс — тесты без сервера</title>
+    <script>
+      // Тема до первой отрисовки: без вспышки светлого экрана.
+      try {
+        const saved = localStorage.getItem('testclass.v1.theme');
+        const theme =
+          saved === 'dark' || saved === 'light'
+            ? saved
+            : matchMedia('(prefers-color-scheme: dark)').matches
+              ? 'dark'
+              : 'light';
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.style.colorScheme = theme;
+      } catch {
+        /* ignore */
+      }
+    </script>
   </head>
   <body>
     <div id="app"></div>
