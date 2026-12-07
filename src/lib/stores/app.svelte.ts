@@ -86,6 +86,13 @@ class AppStore {
     writeLocal(storageKeys.tests, this.tests);
   }
 
+  /** Добавляет импортированные копии тестов и сохраняет список один раз. */
+  importTests(tests: Test[]): void {
+    if (tests.length === 0) return;
+    this.tests = [...tests, ...this.tests].sort((a, b) => b.updatedAt - a.updatedAt);
+    writeLocal(storageKeys.tests, $state.snapshot(this.tests));
+  }
+
   deleteTest(id: string): void {
     this.tests = this.tests.filter((test) => test.id !== id);
     writeLocal(storageKeys.tests, this.tests);

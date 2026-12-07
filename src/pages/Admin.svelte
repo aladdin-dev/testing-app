@@ -4,6 +4,7 @@
   import type { Participant, Session, Test } from '../lib/types';
   import { evaluateAnswers } from '../lib/grading';
   import { formatDateTime, initials, plural, statusLabel } from '../lib/utils';
+  import { downloadTests, readTestsFile, TestFileError } from '../lib/transfer';
   import TopBar from '../lib/components/TopBar.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import Modal from '../lib/components/Modal.svelte';
@@ -28,6 +29,9 @@
   let studentDetail = $state<StudentAggregate | null>(null);
   let resultView = $state<ResultView | null>(null);
   let settingsOpen = $state(false);
+  let fileInput = $state<HTMLInputElement | null>(null);
+  let importing = $state(false);
+  let importError = $state<string | null>(null);
 
   let signalEnabled = $state(false);
   let signalHost = $state('');
@@ -67,6 +71,65 @@
       return;
     }
     dialog = { kind: 'start-test', test };
+  }
+
+  function triggerImport(): void {
+    if (importing) return;
+    fileInput?.click();
+  }
+
+  async function handleFile(event: Event): Promise<void> {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0] ?? null;
+    input.value = '';
+    if (!file || importing) return;
+
+    importing = true;
+    try {
+      const imported = await readTestsFile(file);
+      app.importTests(imported);
+      const questions = imported.reduce((sum, item) => sum + item.questions.length, 0);
+      app.showToast(
+        `Импортировано: ${imported.length} ${plural(imported.length, 'тест', 'теста', 'тестов')} · ${questions} ${plural(questions, 'вопрос', 'вопроса', 'вопросов')}`,
+        'success',
+      );
+      if (imported.length === 1) {
+        router.navigate(`/admin/edit/${imported[0].id}`);
+      } else {
+        router.navigate('/admin');
+      }
+    } catch (error) {
+      importError =
+        error instanceof TestFileError
+          ? error.message
+          : 'Не удалось импортировать файл. Проверьте его и свободное место в браузере.';
+    } finally {
+      importing = false;
+    }
+  }
+
+  function exportOne(test: Test): void {
+    try {
+      downloadTests([test]);
+    } catch (error) {
+      app.showToast(error instanceof Error ? error.message : 'Не удалось скачать файл', 'error');
+    }
+  }
+
+  function exportAll(): void {
+    if (tests.length === 0) {
+      app.showToast('Нет тестов для экспорта', 'info');
+      return;
+    }
+    try {
+      downloadTests(tests);
+      app.showToast(
+        `Скачано: ${tests.length} ${plural(tests.length, 'тест', 'теста', 'тестов')}`,
+        'success',
+      );
+    } catch (error) {
+      app.showToast(error instanceof Error ? error.message : 'Не удалось скачать файл', 'error');
+    }
   }
 
   function openSettings(): void {
@@ -205,6 +268,16 @@
     </a>
   </TopBar>
 
+  <input
+    class="import-input"
+    type="file"
+    accept=".json,.testclass.json,application/json"
+    aria-hidden="true"
+    tabindex="-1"
+    bind:this={fileInput}
+    onchange={handleFile}
+  />
+
   <main class="page-main">
     <header class="admin-header">
       <div class="admin-title">
@@ -267,6 +340,34 @@
     </nav>
 
     {#if tab === 'tests'}
+      <div class="tests-toolbar">
+        <p class="tests-hint">
+          Обмен тестами: файл <span class="mono">.testclass.json</span> содержит вопросы и ответы.
+        </p>
+        <div class="tests-toolbar-actions">
+          <button
+            class="btn btn-secondary btn-sm"
+            type="button"
+            onclick={triggerImport}
+            disabled={importing}
+          >
+            <Icon name="upload" size={15} />
+            {importing ? 'Импорт…' : 'Импорт'}
+          </button>
+          <button
+            class="btn btn-secondary btn-sm"
+            type="button"
+            onclick={exportAll}
+            disabled={tests.length === 0}
+          >
+            <Icon name="download" size={15} />
+            Экспортировать все
+          </button>
+        </div>
+      </div>
+    {/if}
+
+    {#if tab === 'tests'}
       {#if tests.length === 0}
         <div class="empty card">
           <div class="empty-icon"><Icon name="file-text" size={28} /></div>
@@ -326,6 +427,15 @@
                   <Icon name="edit" size={15} />
                   Изменить
                 </a>
+                <button
+                  class="btn btn-ghost btn-icon btn-sm"
+                  type="button"
+                  aria-label={`Скачать тест «${test.title}»`}
+                  title="Скачать тест в файл"
+                  onclick={() => exportOne(test)}
+                >
+                  <Icon name="download" size={16} />
+                </button>
                 <button
                   class="btn btn-ghost btn-icon btn-sm delete-button"
                   type="button"
@@ -631,9 +741,28 @@
   {/snippet}
 </Modal>
 
+<Modal
+  open={Boolean(importError)}
+  title="Не удалось импортировать"
+  size="sm"
+  onclose={() => (importError = null)}
+>
+  <div class="dialog-body">
+    <span class="dialog-icon danger"><Icon name="upload" size={22} /></span>
+    <p>{importError}</p>
+  </div>
+  {#snippet footer()}
+    <button class="btn btn-primary" type="button" onclick={() => (importError = null)}>Понятно</button>
+  {/snippet}
+</Modal>
+
 <style>
   .hide-sm {
     display: inline;
+  }
+
+  .import-input {
+    display: none;
   }
 
   /* ------------------------------- заголовок ---------------------------- */
@@ -818,6 +947,29 @@
   }
 
   /* -------------------------------- тесты ------------------------------- */
+
+  .tests-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin: 0.2rem 0 1rem;
+  }
+
+  .tests-hint {
+    max-width: 38rem;
+    font-size: 0.76rem;
+    line-height: 1.45;
+    color: var(--muted);
+  }
+
+  .tests-toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
 
   .tests-grid {
     display: grid;

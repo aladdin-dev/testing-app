@@ -30,6 +30,7 @@ export const ICONS = {
   external: '<path d="M14 4h6v6" /><path d="M20 4l-9 9" /><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />',
   sparkles: '<path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6Z" /><path d="M19 15l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7Z" /><path d="M5 3.5l.5 1.5 1.5.5-1.5.5L5 7.5l-.5-1.5L3 5.5l1.5-.5Z" />',
   download: '<path d="M12 3v12" /><path d="M7 10l5 5 5-5" /><path d="M4 20h16" />',
+  upload: '<path d="M12 21V9" /><path d="M7 14l5-5 5 5" /><path d="M4 4h16" />',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="M16 17l5-5-5-5" /><path d="M21 12H9" />',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" /><circle cx="12" cy="12" r="3" />',
   lock: '<rect x="4" y="10" width="16" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" />',
