@@ -1,4 +1,4 @@
-import type { Layout, Test } from './types';
+import type { Layout, PublicTest } from './types';
 
 /** Перемешивание Фишера—Йетса. `random` можно подменить в тестах. */
 export function shuffle<T>(items: readonly T[], random: () => number = Math.random): T[] {
@@ -23,7 +23,7 @@ export function cryptoRandom(): number {
  * Создаёт персональную раскладку теста: перемешанные вопросы и варианты.
  * Раскладка хранится у ученика, поэтому при возврате к вопросу порядок не меняется.
  */
-export function createLayout(test: Test, random: () => number = cryptoRandom): Layout {
+export function createLayout(test: PublicTest, random: () => number = cryptoRandom): Layout {
   return {
     questions: shuffle(test.questions, random).map((question) => ({
       questionId: question.id,
@@ -36,7 +36,7 @@ export function createLayout(test: Test, random: () => number = cryptoRandom): L
 }
 
 /** Восстанавливает раскладку по названию теста (на случай битых данных). */
-export function layoutFromTest(test: Test): Layout {
+export function layoutFromTest(test: PublicTest): Layout {
   return {
     questions: test.questions.map((question) => ({
       questionId: question.id,

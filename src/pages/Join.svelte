@@ -196,7 +196,34 @@
       />
     </main>
   </div>
-{:else if session?.phase === 'finished' && session.test && session.result}
+{:else if session?.phase === 'grading'}
+  <div class="page">
+    <TopBar chip="Проверка" />
+    <main class="page-main narrow">
+      <div class="card connecting-card grading-card">
+        <div class="connecting-art">
+          {#if session.teacherOffline}
+            <span class="error-icon"><Icon name="wifi-off" size={26} /></span>
+          {:else}
+            <span class="big-spinner"></span>
+          {/if}
+        </div>
+        <h1>{session.teacherOffline ? 'Результат у учителя' : 'Проверяем ответы'}</h1>
+        <p class="muted">
+          {#if session.teacherOffline}
+            Связь с учителем потеряна. Ответы отправлены — итог сохранится в журнале учителя.
+          {:else}
+            Ответы отправлены. Учитель проверяет их; результат появится через несколько секунд.
+          {/if}
+        </p>
+        <button class="btn btn-secondary btn-lg" type="button" onclick={goHome}>
+          <Icon name="logout" size={16} />
+          На главную
+        </button>
+      </div>
+    </main>
+  </div>
+{:else if session?.phase === 'finished' && session.result}
   <div class="page">
     <TopBar chip="Результат">
       <button class="btn btn-ghost btn-sm" type="button" onclick={goHome}>
@@ -206,9 +233,7 @@
     </TopBar>
     <main class="page-main">
       <ResultScreen
-        test={session.test}
-        layout={session.layout}
-        answers={session.answers}
+        testTitle={session.resultTitle || session.test?.title || 'Тест'}
         studentName={session.name}
         result={session.result}
         reason={session.finishReason}
@@ -264,7 +289,7 @@
             </button>
             {#if session.test}
               <button class="btn btn-secondary" type="button" onclick={finishOffline}>
-                Показать результат
+                Завершить тест
               </button>
             {:else}
               <button class="btn btn-secondary" type="button" onclick={restartForm}>

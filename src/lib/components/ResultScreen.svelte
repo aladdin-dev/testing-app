@@ -1,32 +1,28 @@
 <script lang="ts">
-  import type { AnswerMap, FinishReason, GradeResult, Layout, Test } from '../types';
-  import { evaluateAnswers } from '../grading';
+  import type { FinishReason, GradeResult } from '../types';
   import { formatDateTime, gradeLabel, plural } from '../utils';
   import Icon from './Icon.svelte';
 
   let {
-    test,
-    layout = null,
-    answers,
+    testTitle,
     studentName,
-    result = null,
+    result,
     reason = 'manual',
     finishedAt = null,
     onRepeat = null,
     onClose = null,
   }: {
-    test: Test;
-    layout?: Layout | null;
-    answers: AnswerMap;
+    testTitle: string;
     studentName: string;
-    result?: GradeResult | null;
+    /** Официальный итог, рассчитанный на устройстве учителя. */
+    result: GradeResult;
     reason?: FinishReason | null;
     finishedAt?: number | null;
     onRepeat?: (() => void) | null;
     onClose?: (() => void) | null;
   } = $props();
 
-  const evaluation = $derived(result ?? evaluateAnswers(test, answers, layout));
+  const evaluation = $derived(result);
   const wrongCount = $derived(evaluation.total - evaluation.correctCount - evaluation.unanswered);
 
   const reasonLabel = $derived(
@@ -59,7 +55,7 @@
         Результат тестирования
       </div>
       <h1 class="hero-name">{studentName}</h1>
-      <p class="hero-test">{test.title}</p>
+      <p class="hero-test">{testTitle}</p>
       <div class="hero-chips">
         <span class="chip chip-{reasonTone}">
           <span class="chip-dot"></span>

@@ -4,6 +4,7 @@ import type {
   Layout,
   Option,
   OptionReviewStatus,
+  PublicTest,
   Question,
   QuestionReviewStatus,
   ReviewItem,
@@ -25,10 +26,15 @@ export function gradeFromPercent(percent: number): 2 | 3 | 4 | 5 {
 }
 
 /** Вопросы в том порядке, в котором их видел ученик. */
-export function orderedQuestions(test: Test, layout?: Layout | null): { question: Question; optionIds: string[] }[] {
-  const byId = new Map(test.questions.map((question) => [question.id, question]));
+export function orderedQuestions<T extends PublicTest>(
+  test: T,
+  layout?: Layout | null,
+): { question: T['questions'][number]; optionIds: string[] }[] {
+  const byId = new Map<string, T['questions'][number]>(
+    test.questions.map((question) => [question.id, question]),
+  );
   const seen = new Set<string>();
-  const result: { question: Question; optionIds: string[] }[] = [];
+  const result: { question: T['questions'][number]; optionIds: string[] }[] = [];
 
   for (const entry of layout?.questions ?? []) {
     const question = byId.get(entry.questionId);

@@ -487,9 +487,7 @@
 >
   {#if resultView && test}
     <ResultScreen
-      {test}
-      layout={resultView.participant.layout}
-      answers={resultView.participant.answers}
+      testTitle={test.title}
       studentName={resultView.participant.name}
       result={resultView.evaluation}
       reason={resultView.participant.result?.reason ?? 'manual'}

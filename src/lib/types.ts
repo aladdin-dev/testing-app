@@ -1,9 +1,20 @@
 /** Центральные типы приложения. */
 
-export type Option = {
+export type PublicOption = {
   id: string;
   text: string;
+};
+
+export type Option = PublicOption & {
   correct: boolean;
+};
+
+export type PublicQuestion = {
+  id: string;
+  text: string;
+  /** true — можно выбрать несколько правильных вариантов */
+  multiple: boolean;
+  options: PublicOption[];
 };
 
 export type Question = {
@@ -12,6 +23,18 @@ export type Question = {
   /** true — можно выбрать несколько правильных вариантов */
   multiple: boolean;
   options: Option[];
+};
+
+/** Тест без правильных ответов — именно это получает ученик. */
+export type PublicTest = {
+  id: string;
+  title: string;
+  description?: string;
+  /** Лимит времени в минутах, null — без таймера */
+  timeLimitMin: number | null;
+  questions: PublicQuestion[];
+  createdAt: number;
+  updatedAt: number;
 };
 
 export type Test = {

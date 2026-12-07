@@ -58,9 +58,9 @@ function bigTest(length: number): Test {
 
 describe('protocol', () => {
   it('валидирует конверт сообщений', () => {
-    expect(isProtocolMessage({ v: 1, type: 'hello' })).toBe(true);
-    expect(isProtocolMessage({ v: 2, type: 'hello' })).toBe(false);
-    expect(isProtocolMessage({ v: 1, type: 'unknown' })).toBe(false);
+    expect(isProtocolMessage({ v: PROTOCOL_VERSION, type: 'hello' })).toBe(true);
+    expect(isProtocolMessage({ v: PROTOCOL_VERSION + 1, type: 'hello' })).toBe(false);
+    expect(isProtocolMessage({ v: PROTOCOL_VERSION, type: 'unknown' })).toBe(false);
     expect(isProtocolMessage('hello')).toBe(false);
   });
 
@@ -148,7 +148,7 @@ describe('BaseJsonLink', () => {
     receiver.onMessage = (message) => received.push(message);
 
     receiver.receive('не json');
-    receiver.receive(JSON.stringify({ v: 1, type: 'unknown' }));
+    receiver.receive(JSON.stringify({ v: PROTOCOL_VERSION, type: 'unknown' }));
     receiver.receive(JSON.stringify({ type: '__chunk', id: 'x', index: 0, total: 2, data: '{}' }));
     receiver.receive(JSON.stringify({ type: '__chunk', id: 'x', index: 2, total: 2, data: '{}' }));
 

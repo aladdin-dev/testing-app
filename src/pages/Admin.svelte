@@ -538,9 +538,7 @@
       resultView.participant.layout,
     )}
     <ResultScreen
-      test={resultView.session.test}
-      layout={resultView.participant.layout}
-      answers={resultView.participant.answers}
+      testTitle={resultView.session.test.title}
       studentName={resultView.participant.name}
       result={evaluation}
       reason={resultView.participant.result?.reason ?? 'manual'}

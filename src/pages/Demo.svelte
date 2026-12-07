@@ -159,9 +159,7 @@
           Демонстрационный результат. В настоящем тесте учитель получает оценку автоматически.
         </div>
         <ResultScreen
-          test={DEMO_TEST}
-          layout={layout}
-          answers={answers}
+          testTitle={DEMO_TEST.title}
           studentName={displayName}
           result={result}
           reason={reason}

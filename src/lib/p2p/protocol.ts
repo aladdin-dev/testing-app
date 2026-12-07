@@ -1,14 +1,15 @@
 import type {
   AnswerMap,
   FinishReason,
+  GradeResult,
   Layout,
   ParticipantStatus,
+  PublicTest,
   ResultSummary,
-  Test,
   Violation,
 } from '../types';
 
-export const PROTOCOL_VERSION = 1 as const;
+export const PROTOCOL_VERSION = 2 as const;
 
 export type HelloMessage = {
   v: typeof PROTOCOL_VERSION;
@@ -22,7 +23,8 @@ export type WelcomeMessage = {
   v: typeof PROTOCOL_VERSION;
   type: 'welcome';
   code: string;
-  test: Test;
+  /** Тест без правильных ответов. Проверка — только на учителе. */
+  test: PublicTest;
   studentId: string;
   startedAt: number;
   resumed: boolean;
@@ -71,13 +73,12 @@ export type ResultMessage = {
   v: typeof PROTOCOL_VERSION;
   type: 'result';
   studentId: string;
-  percent: number;
-  grade: number;
-  correctCount: number;
-  total: number;
-  unanswered: number;
   status: ParticipantStatus;
+  testTitle: string;
+  /** Официальный итог учителя. */
   summary: ResultSummary;
+  /** Итог вместе с разбором; правильные ответы приходят только после финиша. */
+  result: GradeResult;
 };
 
 export type ErrorMessage = {

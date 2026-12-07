@@ -1,12 +1,11 @@
-import { evaluateAnswers } from '../grading';
 import { createLayout } from '../shuffle';
 import type {
   AnswerMap,
   FinishReason,
   GradeResult,
   Layout,
+  PublicTest,
   SignalServer,
-  Test,
   Violation,
 } from '../types';
 import { normalizeName, randomString } from '../utils';
@@ -23,7 +22,14 @@ import {
 } from '../p2p/protocol';
 import { readSessionValue, removeSessionValue, storageKeys, writeSessionValue } from '../storage';
 
-export type StudentPhase = 'idle' | 'connecting' | 'reconnecting' | 'testing' | 'finished' | 'error';
+export type StudentPhase =
+  | 'idle'
+  | 'connecting'
+  | 'reconnecting'
+  | 'testing'
+  | 'grading'
+  | 'finished'
+  | 'error';
 
 export type SavedAttempt = {
   code: string;
@@ -50,11 +56,12 @@ export class StudentSession {
 
   phase = $state<StudentPhase>('idle');
   error = $state<string | null>(null);
-  test = $state<Test | null>(null);
+  test = $state<PublicTest | null>(null);
   layout = $state<Layout | null>(null);
   answers = $state<AnswerMap>({});
   startedAt = $state(0);
   result = $state<GradeResult | null>(null);
+  resultTitle = $state('');
   finishReason = $state<FinishReason | null>(null);
   finishedAt = $state(0);
   transportKind = $state<'p2p' | 'local' | null>(null);
@@ -70,6 +77,7 @@ export class StudentSession {
   #peer: PeerGuestTransport | null = null;
   #local: LocalGuestTransport | null = null;
   #welcomeTimer: ReturnType<typeof setTimeout> | null = null;
+  #resultTimer: ReturnType<typeof setTimeout> | null = null;
   #retryTimer: ReturnType<typeof setTimeout> | null = null;
   #heartbeat: ReturnType<typeof setInterval> | null = null;
   #progressTimer: ReturnType<typeof setTimeout> | null = null;
@@ -125,6 +133,7 @@ export class StudentSession {
     this.layout = null;
     this.startedAt = 0;
     this.result = null;
+    this.resultTitle = '';
     this.finishReason = null;
     this.#pendingFinish = null;
     this.resumeAvailable = false;
@@ -140,6 +149,9 @@ export class StudentSession {
     this.answers = saved.answers ?? {};
     this.layout = saved.layout ?? null;
     this.startedAt = saved.startedAt ?? 0;
+    this.result = null;
+    this.resultTitle = '';
+    this.finishReason = null;
     await this.#connect(true);
   }
 
@@ -160,6 +172,9 @@ export class StudentSession {
     this.answers = {};
     this.layout = null;
     this.startedAt = 0;
+    this.result = null;
+    this.resultTitle = '';
+    this.finishReason = null;
   }
 
   /* ------------------------------ соединение ---------------------------- */
@@ -227,6 +242,10 @@ export class StudentSession {
   #handleConnectError(error: unknown, initial: boolean): void {
     const message = error instanceof Error ? error.message : 'Не удалось подключиться к комнате.';
     this.#closeTransports();
+    if (this.phase === 'grading' || this.phase === 'finished') {
+      this.teacherOffline = true;
+      return;
+    }
     if (initial) {
       this.phase = 'error';
       this.error = message;
@@ -239,6 +258,10 @@ export class StudentSession {
 
   #scheduleRetry(): void {
     if (this.#destroyed) return;
+    if (this.phase === 'grading' || this.phase === 'finished') {
+      this.teacherOffline = true;
+      return;
+    }
     this.#retryCount += 1;
     if (this.#retryCount > MAX_RETRIES) {
       this.phase = 'error';
@@ -261,7 +284,8 @@ export class StudentSession {
 
   #handleLinkClose(): void {
     if (this.#suppressClose || this.#destroyed) return;
-    if (this.phase === 'finished') {
+    if (this.phase === 'finished' || this.phase === 'grading') {
+      if (this.phase === 'grading') this.teacherOffline = true;
       this.#closeTransports();
       return;
     }
@@ -296,6 +320,7 @@ export class StudentSession {
       if (message.code !== this.code) return;
 
       const wasFinished = this.phase === 'finished';
+      const wasGrading = this.phase === 'grading';
       const test = message.test;
       if (!test || !Array.isArray(test.questions)) {
         this.#failPermanently('Учитель прислал некорректный тест.');
@@ -314,6 +339,11 @@ export class StudentSession {
 
       if (wasFinished) {
         this.phase = 'finished';
+        return;
+      }
+
+      if (wasGrading) {
+        // Переподключились во время проверки: повторяем финиш, ждём итог учителя.
         this.#sendPendingFinish();
         return;
       }
@@ -335,14 +365,9 @@ export class StudentSession {
     }
 
     if (message.type === 'error') {
-      if (message.code === 'already-finished' && this.test) {
-        if (!this.result) {
-          this.result = evaluateAnswers(this.test, this.answers, this.layout);
-          this.finishReason = 'closed';
-          this.finishedAt = Date.now();
-          this.phase = 'finished';
-          this.#save(true);
-        }
+      if (message.code === 'already-finished') {
+        if (this.phase === 'grading') this.teacherOffline = true;
+        else this.#failPermanently('Этот тест уже завершён. Результат — у учителя.');
         this.#closeTransports();
         return;
       }
@@ -351,15 +376,22 @@ export class StudentSession {
   }
 
   #applyTeacherResult(message: ResultMessage): void {
-    if (!this.result) return;
-    this.result = {
-      ...this.result,
-      percent: message.percent,
-      grade: (message.grade >= 2 && message.grade <= 5 ? message.grade : this.result.grade) as GradeResult['grade'],
-      correctCount: message.correctCount,
-      total: message.total,
-      unanswered: message.unanswered,
-    };
+    if (!message.result || !Array.isArray(message.result.reviews)) return;
+    if (this.#resultTimer) clearTimeout(this.#resultTimer);
+    this.#resultTimer = null;
+    if (this.#welcomeTimer) clearTimeout(this.#welcomeTimer);
+    this.#welcomeTimer = null;
+
+    this.result = message.result;
+    this.resultTitle = message.testTitle || this.test?.title || 'Тест';
+    this.finishReason = message.summary?.reason ?? this.finishReason;
+    this.finishedAt = message.summary?.finishedAt ?? (this.finishedAt || Date.now());
+    this.phase = 'finished';
+    this.teacherOffline = false;
+    this.#finishing = false;
+    this.#pendingFinish = null;
+    this.#save(true);
+    this.#closeTransports();
   }
 
   #failPermanently(message: string): void {
@@ -410,15 +442,17 @@ export class StudentSession {
   /* ------------------------------- финиш -------------------------------- */
 
   finish(answers: AnswerMap, reason: FinishReason, events: Violation[]): void {
-    if (!this.test || this.phase === 'finished' || this.#finishing) return;
+    if (!this.test || this.phase === 'finished' || this.phase === 'grading' || this.#finishing) {
+      return;
+    }
     this.#finishing = true;
     this.answers = $state.snapshot(answers);
-    this.result = evaluateAnswers(this.test, this.answers, this.layout);
     this.finishReason = reason;
-    this.phase = 'finished';
-    this.teacherOffline = false;
+    this.phase = 'grading';
+    this.teacherOffline = !this.#link?.open;
     this.finishedAt = Date.now();
-    this.#save(true);
+    // До получения официального итога попытку можно восстановить.
+    this.#save(false);
 
     const payload = {
       answers: this.answers,
@@ -427,15 +461,20 @@ export class StudentSession {
     };
     this.#pendingFinish = payload;
     this.#sendPendingFinish();
-    setTimeout(() => {
+
+    if (this.#resultTimer) clearTimeout(this.#resultTimer);
+    this.#resultTimer = setTimeout(() => {
+      this.#resultTimer = null;
+      if (this.phase !== 'grading') return;
+      this.teacherOffline = true;
       this.#closeTransports();
-    }, 8000);
+    }, 20_000);
   }
 
   #sendPendingFinish(): void {
     if (!this.#pendingFinish) return;
     if (!this.#link?.open) {
-      this.#scheduleRetry();
+      this.teacherOffline = true;
       return;
     }
     this.#link.send({
@@ -446,7 +485,6 @@ export class StudentSession {
       events: this.#pendingFinish.events,
       reason: this.#pendingFinish.reason,
     });
-    this.#pendingFinish = null;
   }
 
   /* ------------------------------- служебное ----------------------------- */
@@ -467,6 +505,8 @@ export class StudentSession {
   }
 
   #closeTransports(): void {
+    if (this.#resultTimer) clearTimeout(this.#resultTimer);
+    this.#resultTimer = null;
     if (this.#progressTimer) clearTimeout(this.#progressTimer);
     this.#progressTimer = null;
     if (this.#heartbeat) clearInterval(this.#heartbeat);
@@ -492,6 +532,8 @@ export class StudentSession {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.#clearRetry();
+    if (this.#resultTimer) clearTimeout(this.#resultTimer);
+    this.#resultTimer = null;
     if (this.#welcomeTimer) clearTimeout(this.#welcomeTimer);
     this.#welcomeTimer = null;
     this.#closeTransports();

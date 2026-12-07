@@ -16,6 +16,7 @@ import {
   type WelcomeMessage,
 } from '../p2p/protocol';
 import { normalizeName, generateRoomCode } from '../utils';
+import { toPublicTest } from '../test';
 import {
   nextServerKey,
   serverKeyOf,
@@ -320,15 +321,6 @@ export class RoomHost {
         this.#sendError(link, 'bad-token', 'Не удалось восстановить попытку. Начните заново.');
         return;
       }
-      if (participant.status === 'finished' || participant.status === 'disqualified') {
-        this.#sendError(link, 'already-finished', 'Этот тест уже завершён.');
-        return;
-      }
-      participant.name = name;
-      participant.transport = link.transport;
-      participant.lastSeenAt = now;
-      participant.awaySince = undefined;
-      participant.status = 'testing';
     } else {
       participant = {
         id: studentId,
@@ -354,11 +346,27 @@ export class RoomHost {
       this.#links.get(previousLinkId)?.close();
     }
 
+    if (participant.status === 'finished' || participant.status === 'disqualified') {
+      if (participant.result) {
+        // Вернувшийся ученик получает официальный итог и разбор от учителя.
+        this.#sendResult(participant);
+      } else {
+        this.#sendError(link, 'already-finished', 'Этот тест уже завершён.');
+      }
+      return;
+    }
+
+    participant.name = name;
+    participant.transport = link.transport;
+    participant.lastSeenAt = now;
+    participant.awaySince = undefined;
+    participant.status = 'testing';
+
     const welcome: WelcomeMessage = {
       v: PROTOCOL_VERSION,
       type: 'welcome',
       code: this.code,
-      test: $state.snapshot(session.test) as Test,
+      test: toPublicTest($state.snapshot(session.test) as Test),
       studentId: participant.id,
       startedAt: participant.startedAt,
       resumed: Boolean(participant.answers && Object.keys(participant.answers).length) || participant.startedAt < now - 2000,
@@ -417,20 +425,27 @@ export class RoomHost {
   }
 
   #sendResult(participant: Participant): void {
-    if (!participant.result) return;
-    const result: ResultMessage = {
-      v: PROTOCOL_VERSION,
-      type: 'result',
-      studentId: participant.id,
+    const session = this.session;
+    if (!session || !participant.result) return;
+    const evaluation = evaluateAnswers(session.test, participant.answers, participant.layout);
+    const result = {
+      ...evaluation,
       percent: participant.result.percent,
       grade: participant.result.grade,
       correctCount: participant.result.correctCount,
       total: participant.result.total,
       unanswered: participant.result.unanswered,
-      status: participant.status,
-      summary: participant.result,
     };
-    this.#sendTo(participant.id, result);
+    const message: ResultMessage = {
+      v: PROTOCOL_VERSION,
+      type: 'result',
+      studentId: participant.id,
+      status: participant.status,
+      testTitle: session.test.title,
+      summary: participant.result,
+      result,
+    };
+    this.#sendTo(participant.id, message);
   }
 
   #sendTo(studentId: string, message: Message): void {

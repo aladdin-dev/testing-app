@@ -1,6 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { AnswerMap, FinishReason, Layout, Question, Test, Violation, ViolationKind } from '../types';
+  import type {
+    AnswerMap,
+    FinishReason,
+    Layout,
+    PublicQuestion,
+    PublicTest,
+    Violation,
+    ViolationKind,
+  } from '../types';
   import { orderedQuestions } from '../grading';
   import { formatDuration, initials } from '../utils';
   import Icon from './Icon.svelte';
@@ -16,7 +24,7 @@
     onFinish,
     onProgress,
   }: {
-    test: Test;
+    test: PublicTest;
     layout: Layout;
     initialAnswers?: AnswerMap;
     studentName: string;
@@ -26,7 +34,7 @@
     onProgress?: (answers: AnswerMap, current: number) => void;
   } = $props();
 
-  type Entry = { question: Question; optionIds: string[] };
+  type Entry = { question: PublicQuestion; optionIds: string[] };
 
   const questions = $derived(orderedQuestions(test, layout)) as Entry[];
 
@@ -51,11 +59,11 @@
 
   let timeLeft = $state<number | null>(null);
 
-  function optionById(question: Question, id: string) {
+  function optionById(question: PublicQuestion, id: string) {
     return question.options.find((option) => option.id === id);
   }
 
-  function isSelected(question: Question, optionId: string): boolean {
+  function isSelected(question: PublicQuestion, optionId: string): boolean {
     return (answers[question.id] ?? []).includes(optionId);
   }
 
@@ -64,7 +72,7 @@
     return Boolean(entry && (answers[entry.question.id]?.length ?? 0) > 0);
   }
 
-  function toggle(question: Question, optionId: string): void {
+  function toggle(question: PublicQuestion, optionId: string): void {
     if (finishing) return;
     const selected = answers[question.id] ?? [];
     if (question.multiple) {
