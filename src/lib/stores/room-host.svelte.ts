@@ -1,5 +1,5 @@
 import { app } from '../stores/app.svelte';
-import type { Participant, Session, Test, Violation } from '../types';
+import type { Participant, Session, Test } from '../types';
 import { evaluateAnswers } from '../grading';
 import { LocalHostTransport } from '../p2p/local';
 import { PeerHostTransport } from '../p2p/peer';
@@ -18,6 +18,14 @@ import {
 import { normalizeName, generateRoomCode } from '../utils';
 import { toPublicTest } from '../test';
 import {
+  LEAVE_LIMIT_MS,
+  MAX_LEAVE_EXITS,
+  annulMessage,
+  decideLeave,
+  leaveWarningText,
+  type LeaveAnnulReason,
+} from '../leave';
+import {
   nextServerKey,
   serverKeyOf,
   serverLabel,
@@ -28,8 +36,7 @@ import {
 export type RoomHostState = 'starting' | 'online' | 'offline' | 'closed' | 'switching';
 
 const HELLO_TIMEOUT = 15_000;
-const DISCONNECT_DISQUALIFY_MS = 45_000;
-const WATCHDOG_INTERVAL = 5_000;
+const WATCHDOG_INTERVAL = 1_000;
 
 /**
  * Клиент учителя: держит комнату, принимает учеников по WebRTC (через облако
@@ -54,9 +61,12 @@ export class RoomHost {
   #links = new Map<string, PeerLink>();
   #linkStudents = new Map<string, string>();
   #studentLinks = new Map<string, string>();
+  #leaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  #seenStudents = new Set<string>();
   #watchdog: ReturnType<typeof setInterval> | null = null;
   #destroyed = false;
   #starting = false;
+  #shuttingDown = false;
 
   constructor(code: string) {
     this.code = code;
@@ -87,6 +97,18 @@ export class RoomHost {
       this.#starting = false;
       return;
     }
+
+    // Возврат учителя в комнату: старые отметки «вышел» относятся к простою
+    // комнаты, а не к новому нарушению. Ждём переподключения учеников.
+    this.#shuttingDown = false;
+    this.#seenStudents.clear();
+    for (const participant of session.participants) {
+      if (participant.status === 'left') {
+        participant.status = 'testing';
+        participant.awaySince = undefined;
+      }
+    }
+    app.saveSessionsNow();
 
     const customSignal = app.settings.signal;
     this.serverKey = serverKeyOf(this.code);
@@ -215,11 +237,11 @@ export class RoomHost {
     if (mapped === link.remoteId) this.#studentLinks.delete(studentId);
     const participant = this.#findParticipant(studentId);
     if (!participant) return;
+    if (this.#shuttingDown) return;
     if (participant.status === 'testing') {
-      participant.status = 'left';
-      participant.awaySince = Date.now();
-      participant.lastSeenAt = Date.now();
-      app.scheduleSessionsSave();
+      this.#beginLeave(participant, 'connection');
+    } else if (participant.status === 'left') {
+      this.#ensureLeaveTimer(participant);
     }
   }
 
@@ -244,10 +266,15 @@ export class RoomHost {
     switch (message.type) {
       case 'heartbeat':
         participant.lastSeenAt = Date.now();
-        if (participant.status === 'left') {
-          participant.status = 'testing';
-          participant.awaySince = undefined;
-        }
+        // Heartbeat не означает возврат: уход закрывает только STUDENT_RETURNED.
+        break;
+
+      case 'STUDENT_LEFT':
+        this.#beginLeave(participant, 'visibility');
+        break;
+
+      case 'STUDENT_RETURNED':
+        this.#returnParticipant(participant, Date.now());
         break;
 
       case 'progress': {
@@ -279,18 +306,175 @@ export class RoomHost {
       }
 
       case 'leave': {
-        if (participant.status === 'testing') {
-          participant.status = 'left';
-          participant.awaySince = Date.now();
-          participant.lastSeenAt = Date.now();
-          app.scheduleSessionsSave();
-        }
+        this.#beginLeave(participant, 'visibility');
         break;
       }
 
       default:
         break;
     }
+  }
+
+  #beginLeave(participant: Participant, source: 'visibility' | 'connection'): void {
+    const session = this.session;
+    if (!session || session.endedAt) return;
+    if (participant.status === 'left') {
+      this.#ensureLeaveTimer(participant);
+      return;
+    }
+    if (participant.status !== 'testing') return;
+
+    const now = Date.now();
+    participant.status = 'left';
+    participant.awaySince = now;
+    participant.lastSeenAt = now;
+    participant.leaveCount = (participant.leaveCount ?? 0) + 1;
+    const count = participant.leaveCount;
+    participant.violations.push({
+      kind: source === 'visibility' ? 'hidden' : 'left-page',
+      at: now,
+    });
+    const decision = decideLeave(count, 0);
+    app.scheduleSessionsSave();
+
+    if (decision.kind === 'annul') {
+      this.#annulParticipant(participant, decision.reason, 0);
+      return;
+    }
+
+    this.#sendWarning(participant, count);
+    this.#ensureLeaveTimer(participant);
+    app.showToast(
+      `${participant.name}: уход ${count}/${MAX_LEAVE_EXITS}. Вернитесь в течение 5 секунд.`,
+      decision.kind === 'last' ? 'error' : 'info',
+    );
+  }
+
+  /** Возврат ученика. Возвращает false, если учитель уже аннулировал тест. */
+  #returnParticipant(participant: Participant, now: number): boolean {
+    if (participant.status !== 'left') return participant.status === 'testing';
+
+    this.#clearLeaveTimer(participant.id);
+    const away = participant.awaySince ? Math.max(0, now - participant.awaySince) : 0;
+    const count = participant.leaveCount ?? 0;
+    const decision = decideLeave(count, away);
+
+    if (decision.kind === 'annul') {
+      this.#annulParticipant(participant, decision.reason, away);
+      return false;
+    }
+
+    participant.status = 'testing';
+    participant.awaySince = undefined;
+    participant.lastSeenAt = now;
+
+    const leaveViolation = [...participant.violations]
+      .reverse()
+      .find(
+        (violation) =>
+          (violation.kind === 'hidden' || violation.kind === 'left-page') &&
+          violation.awayMs === undefined,
+      );
+    if (leaveViolation) leaveViolation.awayMs = away;
+
+    if (count > 0) this.#sendWarning(participant, count);
+    app.scheduleSessionsSave();
+    app.showToast(
+      `${participant.name}: вернулся. Уходов: ${count}/${MAX_LEAVE_EXITS}`,
+      'info',
+    );
+    return true;
+  }
+
+  #sendWarning(participant: Participant, count: number): void {
+    this.#sendTo(participant.id, {
+      v: PROTOCOL_VERSION,
+      type: 'STUDENT_WARNING',
+      violations: count,
+      max: MAX_LEAVE_EXITS,
+      last: count >= MAX_LEAVE_EXITS,
+      message: leaveWarningText(count),
+    });
+  }
+
+  #ensureLeaveTimer(participant: Participant): void {
+    if (!participant.awaySince || this.#leaveTimers.has(participant.id)) return;
+    const since = participant.awaySince;
+    const delay = Math.max(0, LEAVE_LIMIT_MS - (Date.now() - since)) + 25;
+    const timer = setTimeout(() => {
+      this.#leaveTimers.delete(participant.id);
+      if (participant.status !== 'left' || participant.awaySince !== since) return;
+      const away = Date.now() - since;
+      if (away >= LEAVE_LIMIT_MS) {
+        this.#annulParticipant(participant, 'left-timeout', away);
+      }
+    }, delay);
+    this.#leaveTimers.set(participant.id, timer);
+  }
+
+  #clearLeaveTimer(studentId: string): void {
+    const timer = this.#leaveTimers.get(studentId);
+    if (timer) clearTimeout(timer);
+    this.#leaveTimers.delete(studentId);
+  }
+
+  #clearAllLeaveTimers(): void {
+    for (const timer of this.#leaveTimers.values()) clearTimeout(timer);
+    this.#leaveTimers.clear();
+  }
+
+  #annulParticipant(
+    participant: Participant,
+    reason: LeaveAnnulReason,
+    awayMs: number,
+  ): void {
+    const session = this.session;
+    if (!session || session.endedAt) return;
+    if (participant.status === 'finished' || participant.status === 'disqualified') return;
+
+    this.#clearLeaveTimer(participant.id);
+    const now = Date.now();
+    const away = participant.awaySince
+      ? Math.max(awayMs, now - participant.awaySince)
+      : awayMs;
+    const evaluation = evaluateAnswers(session.test, participant.answers, participant.layout);
+
+    const leaveViolation = [...participant.violations]
+      .reverse()
+      .find(
+        (violation) =>
+          (violation.kind === 'hidden' || violation.kind === 'left-page') &&
+          violation.awayMs === undefined,
+      );
+    if (leaveViolation) leaveViolation.awayMs = away;
+
+    const message = annulMessage(reason);
+    const count = participant.leaveCount ?? 0;
+    participant.status = 'disqualified';
+    participant.finishedAt = now;
+    participant.awaySince = undefined;
+    participant.lastSeenAt = now;
+    participant.result = {
+      percent: evaluation.percent,
+      grade: 2,
+      correctCount: evaluation.correctCount,
+      total: evaluation.total,
+      unanswered: evaluation.unanswered,
+      reason: 'left',
+      finishedAt: now,
+    };
+
+    // Сначала уведомление, затем официальный итог. Канал доставит их по порядку.
+    this.#sendTo(participant.id, {
+      v: PROTOCOL_VERSION,
+      type: 'STUDENT_ANNULLED',
+      reason,
+      message,
+      violations: count,
+    });
+    this.#sendResult(participant);
+    app.showToast(`${participant.name}: тест аннулирован. ${message}`, 'error');
+    app.saveSessionsNow();
   }
 
   #handleHello(link: PeerLink, studentId: string, token: string, rawName: string): void {
@@ -335,6 +519,7 @@ export class RoomHost {
         lastSeenAt: now,
         violations: [],
         transport: link.transport,
+        leaveCount: 0,
       };
       session.participants.push(participant);
     }
@@ -342,6 +527,7 @@ export class RoomHost {
     this.#linkStudents.set(link.remoteId, participant.id);
     const previousLinkId = this.#studentLinks.get(participant.id);
     this.#studentLinks.set(participant.id, link.remoteId);
+    this.#seenStudents.add(participant.id);
     if (previousLinkId && previousLinkId !== link.remoteId) {
       this.#links.get(previousLinkId)?.close();
     }
@@ -354,6 +540,11 @@ export class RoomHost {
         this.#sendError(link, 'already-finished', 'Этот тест уже завершён.');
       }
       return;
+    }
+
+    if (participant.status === 'left') {
+      // Вернулся до истечения 5 секунд — фиксируем возврат и предупреждаем.
+      if (!this.#returnParticipant(participant, now)) return;
     }
 
     participant.name = name;
@@ -394,6 +585,14 @@ export class RoomHost {
   ): void {
     const session = this.session;
     if (!session) return;
+    if (participant.status === 'left' && participant.awaySince) {
+      const away = Date.now() - participant.awaySince;
+      if (away >= LEAVE_LIMIT_MS) {
+        this.#annulParticipant(participant, 'left-timeout', away);
+        return;
+      }
+    }
+    this.#clearLeaveTimer(participant.id);
     if (participant.status === 'finished' || participant.status === 'disqualified') {
       this.#sendResult(participant);
       return;
@@ -461,6 +660,7 @@ export class RoomHost {
   endForAll(): void {
     const session = this.session;
     if (!session || session.endedAt) return;
+    this.#clearAllLeaveTimers();
     const now = Date.now();
     for (const participant of session.participants) {
       if (participant.status === 'finished' || participant.status === 'disqualified') continue;
@@ -507,6 +707,8 @@ export class RoomHost {
   removeParticipant(studentId: string): void {
     const session = this.session;
     if (!session) return;
+    this.#clearLeaveTimer(studentId);
+    this.#seenStudents.delete(studentId);
     const linkId = this.#studentLinks.get(studentId);
     if (linkId) {
       const link = this.#links.get(linkId);
@@ -528,36 +730,16 @@ export class RoomHost {
     this.#watchdog = setInterval(() => {
       const session = this.session;
       if (!session || session.endedAt) return;
-      const now = Date.now();
       for (const participant of session.participants) {
-        if (participant.status !== 'testing' && participant.status !== 'left') continue;
+        if (!this.#seenStudents.has(participant.id)) continue;
+        if (participant.status === 'left') {
+          this.#ensureLeaveTimer(participant);
+          continue;
+        }
+        if (participant.status !== 'testing') continue;
         const linkId = this.#studentLinks.get(participant.id);
         const link = linkId ? this.#links.get(linkId) : null;
-        const linked = Boolean(link?.open);
-        if (!linked && participant.status === 'testing') {
-          participant.status = 'left';
-          participant.awaySince = now;
-        }
-        if (!linked && participant.status === 'left') {
-          const since = participant.awaySince ?? participant.lastSeenAt;
-          if (now - since > DISCONNECT_DISQUALIFY_MS) {
-            const evaluation = evaluateAnswers(session.test, participant.answers, participant.layout);
-            participant.status = 'disqualified';
-            participant.finishedAt = now;
-            participant.result = {
-              percent: evaluation.percent,
-              grade: 2,
-              correctCount: evaluation.correctCount,
-              total: evaluation.total,
-              unanswered: evaluation.unanswered,
-              reason: 'left',
-              finishedAt: now,
-            };
-            const violation: Violation = { kind: 'left-page', at: now, awayMs: now - since };
-            participant.violations.push(violation);
-            app.saveSessionsNow();
-          }
-        }
+        if (!link?.open) this.#beginLeave(participant, 'connection');
       }
     }, WATCHDOG_INTERVAL);
   }
@@ -570,6 +752,8 @@ export class RoomHost {
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;
+    this.#shuttingDown = true;
+    this.#clearAllLeaveTimers();
     this.#stopWatchdog();
     this.#closeLinks();
     this.#peer?.stop();

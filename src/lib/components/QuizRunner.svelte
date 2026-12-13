@@ -4,10 +4,10 @@
     AnswerMap,
     FinishReason,
     Layout,
+    LeaveWarning,
     PublicQuestion,
     PublicTest,
     Violation,
-    ViolationKind,
   } from '../types';
   import { orderedQuestions } from '../grading';
   import { formatDuration, initials } from '../utils';
@@ -21,8 +21,13 @@
     studentName,
     enforcement = true,
     deadline = null,
+    leaveWarning = null,
+    leaveCount = 0,
     onFinish,
     onProgress,
+    onLeave,
+    onReturn,
+    onDismissWarning,
   }: {
     test: PublicTest;
     layout: Layout;
@@ -30,8 +35,13 @@
     studentName: string;
     enforcement?: boolean;
     deadline?: number | null;
+    leaveWarning?: LeaveWarning | null;
+    leaveCount?: number;
     onFinish: (answers: AnswerMap, reason: FinishReason, events: Violation[]) => void;
     onProgress?: (answers: AnswerMap, current: number) => void;
+    onLeave?: (timestamp: number) => void;
+    onReturn?: (timestamp: number) => void;
+    onDismissWarning?: () => void;
   } = $props();
 
   type Entry = { question: PublicQuestion; optionIds: string[] };
@@ -45,9 +55,6 @@
   let acceptLocked = $state(false);
   let finishing = $state(false);
   let showFinishDialog = $state(false);
-  let showAwayDialog = $state(false);
-  let awaySeconds = $state(0);
-  let events = $state<Violation[]>([]);
   let root = $state<HTMLElement | null>(null);
   let questionCard = $state<HTMLElement | null>(null);
   let mounted = $state(false);
@@ -126,8 +133,7 @@
     if (finishing) return;
     finishing = true;
     showFinishDialog = false;
-    showAwayDialog = false;
-    onFinish($state.snapshot(answers), reason, $state.snapshot(events));
+    onFinish($state.snapshot(answers), reason, []);
   }
 
   function finishClick(): void {
@@ -143,10 +149,6 @@
     showFinishDialog = false;
     const index = firstUnanswered();
     if (index >= 0) goTo(index);
-  }
-
-  function markViolation(kind: ViolationKind, awayMs?: number): void {
-    events.push({ kind, at: Date.now(), awayMs });
   }
 
   /* ------------------------------- таймер ------------------------------- */
@@ -177,8 +179,7 @@
 
     if (!enforcement) return;
 
-    let hiddenSince: number | null = null;
-    let leaveTimer: ReturnType<typeof setTimeout> | null = null;
+    let away = false;
     let lock: WakeLockSentinel | null = null;
 
     const releaseLock = () => {
@@ -207,8 +208,14 @@
 
     const notifyLeave = () => {
       if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      const body =
+        leaveCount >= 2
+          ? 'Вы использовали все выходы. Если не вернётесь, тест будет аннулирован.'
+          : leaveCount === 1
+            ? 'Это последнее предупреждение. Следующий уход аннулирует тест.'
+            : 'Вы покинули тест. Вернитесь в течение 5 секунд, иначе тест будет аннулирован.';
       const options: NotificationOptions = {
-        body: 'Если вы не вернётесь в течение 15 секунд, тест будет считаться непройденным.',
+        body,
         tag: 'testclass-leave',
         icon: new URL('icon.svg', document.baseURI).href,
         requireInteraction: true,
@@ -240,39 +247,18 @@
     };
 
     const startLeave = () => {
-      if (finishing) return;
-      hiddenSince = Date.now();
-      markViolation('hidden');
+      if (finishing || away) return;
+      away = true;
+      // Время считает учитель; здесь только мгновенное событие ухода.
+      onLeave?.(Date.now());
       notifyLeave();
-      if (leaveTimer) clearTimeout(leaveTimer);
-      leaveTimer = setTimeout(() => {
-        if (!hiddenSince || finishing) return;
-        const away = Date.now() - hiddenSince;
-        markViolation('left-page', away);
-        hiddenSince = null;
-        submit('left');
-      }, 15_000);
       releaseLock();
     };
 
     const endLeave = () => {
-      if (!hiddenSince) return;
-      const away = Date.now() - hiddenSince;
-      hiddenSince = null;
-      if (leaveTimer) {
-        clearTimeout(leaveTimer);
-        leaveTimer = null;
-      }
-      if (finishing) return;
-      if (away >= 15_000) {
-        markViolation('left-page', away);
-        submit('left');
-        return;
-      }
-      if (away > 1200) {
-        awaySeconds = Math.max(1, Math.round(away / 1000));
-        showAwayDialog = true;
-      }
+      if (!away || finishing) return;
+      away = false;
+      onReturn?.(Date.now());
       void keepAwake();
     };
 
@@ -281,10 +267,11 @@
       else endLeave();
     };
 
-    const onBlur = () => {
-      if (!finishing && document.visibilityState === 'visible') {
-        markViolation('blur');
-      }
+    const onBlur = () => startLeave();
+    const onFocus = () => endLeave();
+    const onPageHide = () => startLeave();
+    const onPageShow = () => {
+      if (document.visibilityState === 'visible') endLeave();
     };
 
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -302,6 +289,9 @@
     const element = root;
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
     window.addEventListener('beforeunload', onBeforeUnload);
     element?.addEventListener('copy', block);
     element?.addEventListener('cut', block);
@@ -316,13 +306,15 @@
       mounted = false;
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
       window.removeEventListener('beforeunload', onBeforeUnload);
       element?.removeEventListener('copy', block);
       element?.removeEventListener('cut', block);
       element?.removeEventListener('contextmenu', block);
       element?.removeEventListener('selectstart', block);
       clearInterval(wakeTimer);
-      if (leaveTimer) clearTimeout(leaveTimer);
       releaseLock();
     };
   });
@@ -355,6 +347,26 @@
       {/if}
     </div>
   </header>
+
+  {#if enforcement && leaveWarning}
+    <div class="leave-warning" class:last={leaveWarning.last} role="alert">
+      <span class="leave-warning-icon"><Icon name="shield" size={18} /></span>
+      <div class="leave-warning-body">
+        <b>{leaveWarning.last ? 'Последнее предупреждение' : 'Уход зафиксирован'}</b>
+        <p>{leaveWarning.message}</p>
+      </div>
+      {#if onDismissWarning}
+        <button
+          class="btn btn-ghost btn-icon btn-sm leave-warning-close"
+          type="button"
+          aria-label="Закрыть предупреждение"
+          onclick={onDismissWarning}
+        >
+          <Icon name="close" size={15} />
+        </button>
+      {/if}
+    </div>
+  {/if}
 
   <div class="quiz-layout">
     <main class="quiz-main">
@@ -472,7 +484,7 @@
       {#if enforcement}
         <p class="anti-cheat">
           <Icon name="shield" size={14} />
-          <span>Не покидайте страницу. Уход более 15 секунд — тест не пройден.</span>
+          <span>Не покидайте страницу. Уход более 5 секунд — тест аннулируется. Разрешено не больше двух выходов.</span>
         </p>
       {/if}
     </aside>
@@ -498,30 +510,57 @@
   {/snippet}
 </Modal>
 
-<Modal
-  open={showAwayDialog}
-  title="Вы покидали страницу теста"
-  size="sm"
-  onclose={() => (showAwayDialog = false)}
->
-  <div class="finish-dialog-info">
-    <div class="finish-icon warning"><Icon name="eye" size={26} /></div>
-    <p>
-      Вас не было <b>{awaySeconds} с</b>. Это зафиксировано. Если уйти более чем на 15 секунд, тест будет
-      считаться непройденным.
-    </p>
-  </div>
-  {#snippet footer()}
-    <button class="btn btn-primary" type="button" onclick={() => (showAwayDialog = false)}>Продолжить тест</button>
-  {/snippet}
-</Modal>
-
 <style>
   .quiz {
     display: flex;
     flex-direction: column;
     gap: 1rem;
     min-height: 100%;
+  }
+
+  .leave-warning {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.7rem;
+    padding: 0.75rem 0.9rem;
+    border-radius: var(--radius-md);
+    background: var(--amber-soft);
+    border: 1px solid #f4dfb8;
+    color: var(--amber-ink);
+  }
+
+  .leave-warning.last {
+    background: var(--danger-soft);
+    border-color: #f3c8c8;
+    color: var(--danger-ink);
+  }
+
+  .leave-warning-icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    margin-top: 0.05rem;
+  }
+
+  .leave-warning-body {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .leave-warning-body b {
+    display: block;
+    font-size: 0.86rem;
+  }
+
+  .leave-warning-body p {
+    margin-top: 0.15rem;
+    font-size: 0.78rem;
+    line-height: 1.45;
+  }
+
+  .leave-warning-close {
+    flex: none;
+    color: currentColor;
   }
 
   /* ------------------------------- верх ------------------------------- */
@@ -1047,11 +1086,6 @@
     border-radius: 14px;
     background: var(--amber-soft);
     color: var(--amber);
-  }
-
-  .finish-icon.warning {
-    background: var(--danger-soft);
-    color: var(--danger);
   }
 
   /* ---------------------------- адаптивность --------------------------- */

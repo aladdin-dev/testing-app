@@ -380,10 +380,14 @@
                   <b>{participant.name}</b>
                   <span class="j-sub">
                     {participant.transport === 'local' ? 'локально' : 'P2P'}
-                    {#if participant.violations.length}
-                      · <span class="j-violations" title="Уходы со страницы">
+                    {#if (participant.leaveCount ?? 0) > 0}
+                      · <span
+                        class="j-violations"
+                        class:last={(participant.leaveCount ?? 0) >= 2}
+                        title="Выходы со страницы. Допустимо не больше двух; третий аннулирует тест"
+                      >
                         <Icon name="eye" size={11} />
-                        {participant.violations.length}
+                        {participant.leaveCount ?? 0}/2
                       </span>
                     {/if}
                     · {formatClock(participant.joinedAt)}
@@ -1026,6 +1030,11 @@
     align-items: center;
     gap: 0.1rem;
     color: var(--amber-ink);
+  }
+
+  .j-violations.last {
+    color: var(--danger-ink);
+    font-weight: 700;
   }
 
   .j-progress {

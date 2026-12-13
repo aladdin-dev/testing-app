@@ -95,6 +95,8 @@ export type Participant = {
   violations: Violation[];
   transport: 'p2p' | 'local';
   awaySince?: number;
+  /** Сколько раз ученик выходил со страницы за этот тест. */
+  leaveCount?: number;
 };
 
 export type Session = {
@@ -123,6 +125,19 @@ export type Settings = {
 export type TrackEvent = {
   type: 'focus' | 'blur' | 'hidden' | 'visible';
   at: number;
+};
+
+export type LeaveWarning = {
+  violations: number;
+  max: number;
+  last: boolean;
+  message: string;
+};
+
+export type AnnulledInfo = {
+  reason: 'left-timeout' | 'too-many-exits';
+  message: string;
+  violations: number;
 };
 
 /** Разбор ответа для экрана результата. */

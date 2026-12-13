@@ -64,6 +64,30 @@ describe('protocol', () => {
     expect(isProtocolMessage('hello')).toBe(false);
   });
 
+  it('принимает события ухода и служебные сообщения учителя', () => {
+    expect(isProtocolMessage({ v: PROTOCOL_VERSION, type: 'STUDENT_LEFT', timestamp: 1 })).toBe(true);
+    expect(isProtocolMessage({ v: PROTOCOL_VERSION, type: 'STUDENT_RETURNED', timestamp: 2 })).toBe(true);
+    expect(
+      isProtocolMessage({
+        v: PROTOCOL_VERSION,
+        type: 'STUDENT_WARNING',
+        violations: 1,
+        max: 2,
+        last: false,
+        message: 'Уход 1 из 2',
+      }),
+    ).toBe(true);
+    expect(
+      isProtocolMessage({
+        v: PROTOCOL_VERSION,
+        type: 'STUDENT_ANNULLED',
+        reason: 'left-timeout',
+        message: 'Тест аннулирован',
+        violations: 1,
+      }),
+    ).toBe(true);
+  });
+
   it('фильтрует небезопасные ответы', () => {
     const answers = sanitizeAnswers({
       q1: ['a', 'a', 'b'],

@@ -182,6 +182,7 @@ function normalizeParticipant(raw: unknown): Participant | null {
       : [],
     transport: raw.transport === 'local' ? 'local' : 'p2p',
     awaySince: typeof raw.awaySince === 'number' ? raw.awaySince : undefined,
+    leaveCount: typeof raw.leaveCount === 'number' ? Math.max(0, Math.round(raw.leaveCount)) : 0,
   };
 }
 

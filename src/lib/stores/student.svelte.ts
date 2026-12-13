@@ -1,9 +1,11 @@
 import { createLayout } from '../shuffle';
 import type {
+  AnnulledInfo,
   AnswerMap,
   FinishReason,
   GradeResult,
   Layout,
+  LeaveWarning,
   PublicTest,
   SignalServer,
   Violation,
@@ -64,6 +66,9 @@ export class StudentSession {
   resultTitle = $state('');
   finishReason = $state<FinishReason | null>(null);
   finishedAt = $state(0);
+  leaveWarning = $state<LeaveWarning | null>(null);
+  leaveCount = $state(0);
+  annulled = $state<AnnulledInfo | null>(null);
   transportKind = $state<'p2p' | 'local' | null>(null);
   studentId = $state('');
   name = $state('');
@@ -135,6 +140,9 @@ export class StudentSession {
     this.result = null;
     this.resultTitle = '';
     this.finishReason = null;
+    this.leaveWarning = null;
+    this.leaveCount = 0;
+    this.annulled = null;
     this.#pendingFinish = null;
     this.resumeAvailable = false;
     await this.#connect(true);
@@ -152,6 +160,9 @@ export class StudentSession {
     this.result = null;
     this.resultTitle = '';
     this.finishReason = null;
+    this.leaveWarning = null;
+    this.leaveCount = 0;
+    this.annulled = null;
     await this.#connect(true);
   }
 
@@ -175,6 +186,9 @@ export class StudentSession {
     this.result = null;
     this.resultTitle = '';
     this.finishReason = null;
+    this.leaveWarning = null;
+    this.leaveCount = 0;
+    this.annulled = null;
   }
 
   /* ------------------------------ соединение ---------------------------- */
@@ -359,6 +373,33 @@ export class StudentSession {
       return;
     }
 
+    if (message.type === 'STUDENT_WARNING') {
+      if (this.phase !== 'finished' && !this.annulled) {
+        this.leaveWarning = {
+          violations: message.violations,
+          max: message.max,
+          last: message.last,
+          message: message.message,
+        };
+        this.leaveCount = message.violations;
+      }
+      return;
+    }
+
+    if (message.type === 'STUDENT_ANNULLED') {
+      if (this.phase === 'finished') return;
+      this.annulled = {
+        reason: message.reason,
+        message: message.message,
+        violations: message.violations,
+      };
+      this.leaveWarning = null;
+      this.phase = 'grading';
+      this.teacherOffline = false;
+      this.#save(false);
+      return;
+    }
+
     if (message.type === 'closed') {
       this.finish(this.answers, 'closed', []);
       return;
@@ -404,6 +445,30 @@ export class StudentSession {
   }
 
   /* -------------------------------- прогресс ---------------------------- */
+
+  /** Ученик ушёл со страницы. Время и решение считает учитель. */
+  leaveTest(): void {
+    if (this.phase !== 'testing') return;
+    this.#link?.send({
+      v: PROTOCOL_VERSION,
+      type: 'STUDENT_LEFT',
+      timestamp: Date.now(),
+    });
+  }
+
+  /** Ученик вернулся. Учитель проверит, не истекли ли 5 секунд. */
+  returnToTest(): void {
+    if (this.phase !== 'testing') return;
+    this.#link?.send({
+      v: PROTOCOL_VERSION,
+      type: 'STUDENT_RETURNED',
+      timestamp: Date.now(),
+    });
+  }
+
+  dismissLeaveWarning(): void {
+    this.leaveWarning = null;
+  }
 
   updateProgress(answers: AnswerMap, current: number): void {
     if (this.phase !== 'testing') return;

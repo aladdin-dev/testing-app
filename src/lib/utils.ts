@@ -118,7 +118,7 @@ export function statusLabel(status: string): string {
     case 'disqualified':
       return 'Тест прерван';
     case 'left':
-      return 'Нет связи';
+      return 'Вышел';
     default:
       return status;
   }

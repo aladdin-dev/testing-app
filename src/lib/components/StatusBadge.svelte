@@ -10,7 +10,7 @@
         ? { label: 'Тест закончил', tone: 'finished' }
         : status === 'disqualified'
           ? { label: 'Тест прерван', tone: 'disqualified' }
-          : { label: 'Нет связи', tone: 'left' },
+          : { label: 'Вышел', tone: 'left' },
   );
 </script>
 

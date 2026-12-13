@@ -9,7 +9,7 @@ import type {
   Violation,
 } from '../types';
 
-export const PROTOCOL_VERSION = 2 as const;
+export const PROTOCOL_VERSION = 3 as const;
 
 export type HelloMessage = {
   v: typeof PROTOCOL_VERSION;
@@ -46,6 +46,36 @@ export type ViolationMessage = {
   kind: Violation['kind'];
   at: number;
   awayMs?: number;
+};
+
+/** Ученик ушёл со страницы; время считает учитель. */
+export type StudentLeftMessage = {
+  v: typeof PROTOCOL_VERSION;
+  type: 'STUDENT_LEFT';
+  timestamp: number;
+};
+
+export type StudentReturnedMessage = {
+  v: typeof PROTOCOL_VERSION;
+  type: 'STUDENT_RETURNED';
+  timestamp: number;
+};
+
+export type StudentWarningMessage = {
+  v: typeof PROTOCOL_VERSION;
+  type: 'STUDENT_WARNING';
+  violations: number;
+  max: number;
+  last: boolean;
+  message: string;
+};
+
+export type StudentAnnulledMessage = {
+  v: typeof PROTOCOL_VERSION;
+  type: 'STUDENT_ANNULLED';
+  reason: 'left-timeout' | 'too-many-exits';
+  message: string;
+  violations: number;
 };
 
 export type FinishMessage = {
@@ -99,6 +129,10 @@ export type Message =
   | WelcomeMessage
   | ProgressMessage
   | ViolationMessage
+  | StudentLeftMessage
+  | StudentReturnedMessage
+  | StudentWarningMessage
+  | StudentAnnulledMessage
   | FinishMessage
   | HeartbeatMessage
   | LeaveMessage
@@ -111,6 +145,10 @@ export const MESSAGE_TYPES = new Set<Message['type']>([
   'welcome',
   'progress',
   'violation',
+  'STUDENT_LEFT',
+  'STUDENT_RETURNED',
+  'STUDENT_WARNING',
+  'STUDENT_ANNULLED',
   'finish',
   'heartbeat',
   'leave',
