@@ -8,6 +8,7 @@ import type {
   Test,
   Violation,
 } from './types';
+import { normalizeLeaveTimeoutSec } from './leave';
 import { isValidRoomCode, normalizeName } from './utils';
 
 const PREFIX = 'testclass.v1';
@@ -183,6 +184,16 @@ function normalizeParticipant(raw: unknown): Participant | null {
     transport: raw.transport === 'local' ? 'local' : 'p2p',
     awaySince: typeof raw.awaySince === 'number' ? raw.awaySince : undefined,
     leaveCount: typeof raw.leaveCount === 'number' ? Math.max(0, Math.round(raw.leaveCount)) : 0,
+    leaveLimitMs:
+      typeof raw.leaveLimitMs === 'number' && Number.isFinite(raw.leaveLimitMs) && raw.leaveLimitMs > 0
+        ? Math.round(raw.leaveLimitMs)
+        : undefined,
+    annulReason:
+      raw.annulReason === 'left-timeout' ||
+      raw.annulReason === 'too-many-exits' ||
+      raw.annulReason === 'left'
+        ? raw.annulReason
+        : undefined,
   };
 }
 
@@ -206,7 +217,7 @@ export function normalizeSession(raw: unknown): Session | null {
 }
 
 export function normalizeSettings(raw: unknown): Settings {
-  const fallback: Settings = { teacherName: '', signal: null };
+  const fallback: Settings = { teacherName: '', signal: null, leaveTimeoutSec: 5 };
   if (!isRecord(raw)) return fallback;
   let signal: Settings['signal'] = null;
   if (isRecord(raw.signal) && text(raw.signal.host)) {
@@ -221,7 +232,11 @@ export function normalizeSettings(raw: unknown): Settings {
         : undefined,
     };
   }
-  return { teacherName: normalizeName(text(raw.teacherName)), signal };
+  return {
+    teacherName: normalizeName(text(raw.teacherName)),
+    signal,
+    leaveTimeoutSec: normalizeLeaveTimeoutSec(raw.leaveTimeoutSec),
+  };
 }
 
 /* -------------------------------- загрузка ------------------------------- */

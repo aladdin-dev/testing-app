@@ -35,3 +35,20 @@ export function isStandalone(): boolean {
   const iosStandalone = Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
   return window.matchMedia('(display-mode: standalone)').matches || iosStandalone;
 }
+
+export function isIos(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return (
+    /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
+export async function installFromPrompt(): Promise<'accepted' | 'dismissed' | 'unavailable'> {
+  const prompt = getInstallPrompt();
+  if (!prompt) return 'unavailable';
+  await prompt.prompt();
+  const choice = await prompt.userChoice;
+  if (choice.outcome === 'accepted') clearInstallPrompt();
+  return choice.outcome;
+}

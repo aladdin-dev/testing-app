@@ -3,13 +3,14 @@ import type {
   FinishReason,
   GradeResult,
   Layout,
+  LeaveAnnulReason,
   ParticipantStatus,
   PublicTest,
   ResultSummary,
   Violation,
 } from '../types';
 
-export const PROTOCOL_VERSION = 3 as const;
+export const PROTOCOL_VERSION = 4 as const;
 
 export type HelloMessage = {
   v: typeof PROTOCOL_VERSION;
@@ -30,6 +31,8 @@ export type WelcomeMessage = {
   resumed: boolean;
   answers: AnswerMap;
   layout: Layout | null;
+  /** Текущий порог на один выход из теста, установленный учителем. */
+  leaveTimeoutMs: number;
 };
 
 export type ProgressMessage = {
@@ -68,14 +71,17 @@ export type StudentWarningMessage = {
   max: number;
   last: boolean;
   message: string;
+  leaveTimeoutMs: number;
 };
 
 export type StudentAnnulledMessage = {
   v: typeof PROTOCOL_VERSION;
   type: 'STUDENT_ANNULLED';
-  reason: 'left-timeout' | 'too-many-exits';
+  reason: LeaveAnnulReason;
   message: string;
   violations: number;
+  /** Итоговая оценка; разбор с правильными ответами ученику не отправляется. */
+  grade: 2;
 };
 
 export type FinishMessage = {

@@ -11,6 +11,7 @@ import type {
   Violation,
 } from '../types';
 import { normalizeName, randomString } from '../utils';
+import { LEAVE_LIMIT_MS } from '../leave';
 import { PeerGuestTransport } from '../p2p/peer';
 import { LocalGuestTransport, localTransportSupported } from '../p2p/local';
 import { serverKeyOf, serverSignal } from '../p2p/signaling';
@@ -68,6 +69,7 @@ export class StudentSession {
   finishedAt = $state(0);
   leaveWarning = $state<LeaveWarning | null>(null);
   leaveCount = $state(0);
+  leaveTimeoutMs = $state(LEAVE_LIMIT_MS);
   annulled = $state<AnnulledInfo | null>(null);
   transportKind = $state<'p2p' | 'local' | null>(null);
   studentId = $state('');
@@ -142,6 +144,7 @@ export class StudentSession {
     this.finishReason = null;
     this.leaveWarning = null;
     this.leaveCount = 0;
+    this.leaveTimeoutMs = LEAVE_LIMIT_MS;
     this.annulled = null;
     this.#pendingFinish = null;
     this.resumeAvailable = false;
@@ -162,6 +165,7 @@ export class StudentSession {
     this.finishReason = null;
     this.leaveWarning = null;
     this.leaveCount = 0;
+    this.leaveTimeoutMs = LEAVE_LIMIT_MS;
     this.annulled = null;
     await this.#connect(true);
   }
@@ -188,6 +192,7 @@ export class StudentSession {
     this.finishReason = null;
     this.leaveWarning = null;
     this.leaveCount = 0;
+    this.leaveTimeoutMs = LEAVE_LIMIT_MS;
     this.annulled = null;
   }
 
@@ -347,6 +352,7 @@ export class StudentSession {
       const incomingLayout = sanitizeLayout(message.layout);
       this.layout = this.layout ?? incomingLayout ?? createLayout(test);
       this.startedAt = message.startedAt || this.startedAt || Date.now();
+      this.leaveTimeoutMs = message.leaveTimeoutMs || LEAVE_LIMIT_MS;
       this.teacherOffline = false;
       this.#retryCount = 0;
       this.error = null;
@@ -382,21 +388,33 @@ export class StudentSession {
           message: message.message,
         };
         this.leaveCount = message.violations;
+        this.leaveTimeoutMs = message.leaveTimeoutMs || this.leaveTimeoutMs;
       }
       return;
     }
 
     if (message.type === 'STUDENT_ANNULLED') {
       if (this.phase === 'finished') return;
+      if (this.#resultTimer) clearTimeout(this.#resultTimer);
+      this.#resultTimer = null;
+      if (this.#welcomeTimer) clearTimeout(this.#welcomeTimer);
+      this.#welcomeTimer = null;
       this.annulled = {
         reason: message.reason,
         message: message.message,
         violations: message.violations,
+        grade: message.grade,
       };
+      this.result = null;
+      this.resultTitle = '';
+      this.finishReason = null;
       this.leaveWarning = null;
-      this.phase = 'grading';
+      this.phase = 'finished';
       this.teacherOffline = false;
-      this.#save(false);
+      this.#finishing = false;
+      this.#pendingFinish = null;
+      this.#save(true);
+      this.#closeTransports();
       return;
     }
 
@@ -422,6 +440,26 @@ export class StudentSession {
     this.#resultTimer = null;
     if (this.#welcomeTimer) clearTimeout(this.#welcomeTimer);
     this.#welcomeTimer = null;
+
+    if (message.status === 'disqualified') {
+      // Защита от старого/ошибочного сообщения: разбор с правильными ответами не показываем.
+      this.annulled = {
+        reason: message.summary?.reason === 'left' ? 'left' : 'left-timeout',
+        message: 'Тест аннулирован.',
+        violations: 0,
+        grade: 2,
+      };
+      this.result = null;
+      this.resultTitle = '';
+      this.finishReason = null;
+      this.phase = 'finished';
+      this.teacherOffline = false;
+      this.#finishing = false;
+      this.#pendingFinish = null;
+      this.#save(true);
+      this.#closeTransports();
+      return;
+    }
 
     this.result = message.result;
     this.resultTitle = message.testTitle || this.test?.title || 'Тест';
@@ -456,7 +494,7 @@ export class StudentSession {
     });
   }
 
-  /** Ученик вернулся. Учитель проверит, не истекли ли 5 секунд. */
+  /** Ученик вернулся. Учитель проверит, не истёк ли разрешённый порог. */
   returnToTest(): void {
     if (this.phase !== 'testing') return;
     this.#link?.send({

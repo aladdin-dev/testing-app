@@ -71,7 +71,7 @@
           </div>
           <div>
             <b>5 сек</b>
-            <span>контроль ухода</span>
+            <span>порог по умолчанию</span>
           </div>
           <div>
             <b>5</b>
@@ -151,7 +151,7 @@
       <article class="feature">
         <span class="feature-icon amber"><Icon name="shield" size={20} /></span>
         <h3>Контроль списывания</h3>
-        <p>Запрет копирования, контроль уходов на стороне учителя: 5 секунд на выход и максимум два выхода.</p>
+        <p>Запрет копирования, контроль уходов на стороне учителя: настраиваемый порог времени и максимум два выхода.</p>
       </article>
       <article class="feature">
         <span class="feature-icon success"><Icon name="chart" size={20} /></span>

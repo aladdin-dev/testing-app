@@ -6,16 +6,13 @@
   import { decodeSignal } from '../lib/invite';
   import { serverKeyOf, serverLabel } from '../lib/p2p/signaling';
   import { isValidRoomCode, normalizeRoomCode } from '../lib/utils';
-  import {
-    INSTALL_AVAILABLE_EVENT,
-    clearInstallPrompt,
-    getInstallPrompt,
-    isStandalone,
-  } from '../lib/pwa';
+  import { isStandalone } from '../lib/pwa';
   import TopBar from '../lib/components/TopBar.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import QuizRunner from '../lib/components/QuizRunner.svelte';
   import ResultScreen from '../lib/components/ResultScreen.svelte';
+  import AnnulledScreen from '../lib/components/AnnulledScreen.svelte';
+  import InstallApp from '../lib/components/InstallApp.svelte';
 
   let { code = '' }: { code: string } = $props();
 
@@ -31,8 +28,7 @@
   let rulesAccepted = $state(false);
   let localError = $state('');
   let permission = $state<NotificationPermission | 'unsupported'>('default');
-  let canInstall = $state(false);
-  let standalone = $state(false);
+  let installDialogOpen = $state(false);
 
   // svelte-ignore state_referenced_locally
   if (code) {
@@ -42,33 +38,16 @@
   onMount(() => {
     permission = 'Notification' in window ? Notification.permission : 'unsupported';
 
-    const syncInstall = () => {
-      canInstall = Boolean(getInstallPrompt());
-      standalone = isStandalone();
-    };
-    syncInstall();
-    window.addEventListener(INSTALL_AVAILABLE_EVENT, syncInstall);
-    const onInstalled = () => {
-      standalone = true;
-      canInstall = false;
-    };
-    window.addEventListener('appinstalled', onInstalled);
+    const current = holder.session;
+    const formVisible = !current || (current.phase === 'idle' && !current.resumeAvailable);
+    if (formVisible && !isStandalone()) {
+      installDialogOpen = true;
+    }
 
     return () => {
-      window.removeEventListener(INSTALL_AVAILABLE_EVENT, syncInstall);
-      window.removeEventListener('appinstalled', onInstalled);
       holder.session?.destroy();
     };
   });
-
-  async function installApp(): Promise<void> {
-    const prompt = getInstallPrompt();
-    if (!prompt) return;
-    await prompt.prompt();
-    const choice = await prompt.userChoice;
-    if (choice.outcome === 'accepted') clearInstallPrompt();
-    canInstall = Boolean(getInstallPrompt());
-  }
 
   onDestroy(() => router.clearGuard());
 
@@ -227,11 +206,28 @@
         deadline={session.deadline}
         leaveWarning={session.leaveWarning}
         leaveCount={session.leaveCount}
+        leaveTimeoutMs={session.leaveTimeoutMs}
         onFinish={(answers, reason, events) => session?.finish(answers, reason, events)}
         onProgress={(answers, current) => session?.updateProgress(answers, current)}
         onLeave={() => session?.leaveTest()}
         onReturn={() => session?.returnToTest()}
         onDismissWarning={() => session?.dismissLeaveWarning()}
+      />
+    </main>
+  </div>
+{:else if session?.annulled}
+  <div class="page">
+    <TopBar chip="Аннулировано">
+      <button class="btn btn-ghost btn-sm" type="button" onclick={goHome}>
+        <Icon name="logout" size={15} />
+        На главную
+      </button>
+    </TopBar>
+    <main class="page-main">
+      <AnnulledScreen
+        reason={session.annulled.reason}
+        message={session.annulled.message}
+        onClose={goHome}
       />
     </main>
   </div>
@@ -241,27 +237,15 @@
     <main class="page-main narrow">
       <div class="card connecting-card grading-card">
         <div class="connecting-art">
-          {#if session.annulled}
-            <span class="error-icon"><Icon name="alert" size={26} /></span>
-          {:else if session.teacherOffline}
+          {#if session.teacherOffline}
             <span class="error-icon"><Icon name="wifi-off" size={26} /></span>
           {:else}
             <span class="big-spinner"></span>
           {/if}
         </div>
-        <h1>
-          {#if session.annulled}
-            Тест аннулирован
-          {:else if session.teacherOffline}
-            Результат у учителя
-          {:else}
-            Проверяем ответы
-          {/if}
-        </h1>
+        <h1>{session.teacherOffline ? 'Результат у учителя' : 'Проверяем ответы'}</h1>
         <p class="muted">
-          {#if session.annulled}
-            {session.annulled.message}
-          {:else if session.teacherOffline}
+          {#if session.teacherOffline}
             Связь с учителем потеряна. Ответы отправлены — итог сохранится в журнале учителя.
           {:else}
             Ответы отправлены. Учитель проверяет их; результат появится через несколько секунд.
@@ -428,23 +412,6 @@
             <p class="hint">Имя увидят учитель в журнале и вы в заголовке теста.</p>
           </div>
 
-          {#if !standalone}
-            <div class="pwa-hint">
-              <span class="pwa-hint-icon"><Icon name="download" size={18} /></span>
-              <div class="pwa-hint-body">
-                <b>Убрать вкладки браузера</b>
-                <span>
-                  Установите приложение на главный экран: останутся системная шторка и кнопки навигации.
-                </span>
-              </div>
-              {#if canInstall}
-                <button class="btn btn-secondary btn-sm" type="button" onclick={installApp}>
-                  Установить
-                </button>
-              {/if}
-            </div>
-          {/if}
-
           <div class="rules-block">
             <div class="rules-head">
               <span class="rules-icon"><Icon name="shield" size={18} /></span>
@@ -456,7 +423,7 @@
             <ul class="rules-list">
               <li>
                 <Icon name="lock" size={15} />
-                <span><b>Не покидайте страницу</b> до конца теста. Уход более 5 секунд — тест аннулируется. Разрешено не больше двух выходов; третий аннулирует тест.</span>
+                <span><b>Не покидайте страницу</b> до конца теста. Уход дольше установленного учителем времени — тест аннулируется. Разрешено не больше двух выходов; третий аннулирует тест.</span>
               </li>
               <li>
                 <Icon name="lock" size={15} />
@@ -497,8 +464,8 @@
           <label class="checkbox rules-check">
             <input type="checkbox" bind:checked={rulesAccepted} />
             <span>
-              Я ознакомился(ась) с правилами и понимаю, что при уходе со страницы более чем на
-              5 секунд тест будет аннулирован; допускается не больше двух выходов.
+              Я ознакомился(ась) с правилами и понимаю, что при уходе со страницы дольше
+              установленного учителем времени тест будет аннулирован; допускается не больше двух выходов.
             </span>
           </label>
 
@@ -528,6 +495,8 @@
     </main>
   </div>
 {/if}
+
+<InstallApp open={installDialogOpen} onclose={() => (installDialogOpen = false)} />
 
 <style>
   .hide-sm {
@@ -586,50 +555,6 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 0.6rem;
-  }
-
-  .pwa-hint {
-    display: none;
-    align-items: flex-start;
-    gap: 0.65rem;
-    flex-wrap: wrap;
-    padding: 0.8rem 0.9rem;
-    border-radius: 14px;
-    background: var(--surface);
-    border: 1px solid var(--line);
-  }
-
-  .pwa-hint-icon {
-    display: grid;
-    place-items: center;
-    width: 2.1rem;
-    height: 2.1rem;
-    flex: none;
-    border-radius: 10px;
-    background: var(--info-soft);
-    color: var(--info-ink);
-  }
-
-  .pwa-hint-body {
-    display: flex;
-    flex-direction: column;
-    gap: 0.12rem;
-    flex: 1 1 12rem;
-    min-width: 0;
-    font-size: 0.78rem;
-    line-height: 1.45;
-    color: var(--ink-2);
-  }
-
-  .pwa-hint-body b {
-    color: var(--ink);
-    font-size: 0.82rem;
-  }
-
-  @media (max-width: 760px) {
-    .pwa-hint {
-      display: flex;
-    }
   }
 
   .rules-block {

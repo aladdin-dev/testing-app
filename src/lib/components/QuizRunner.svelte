@@ -23,6 +23,7 @@
     deadline = null,
     leaveWarning = null,
     leaveCount = 0,
+    leaveTimeoutMs = 5000,
     onFinish,
     onProgress,
     onLeave,
@@ -37,6 +38,7 @@
     deadline?: number | null;
     leaveWarning?: LeaveWarning | null;
     leaveCount?: number;
+    leaveTimeoutMs?: number;
     onFinish: (answers: AnswerMap, reason: FinishReason, events: Violation[]) => void;
     onProgress?: (answers: AnswerMap, current: number) => void;
     onLeave?: (timestamp: number) => void;
@@ -47,6 +49,7 @@
   type Entry = { question: PublicQuestion; optionIds: string[] };
 
   const questions = $derived(orderedQuestions(test, layout)) as Entry[];
+  const leaveSeconds = $derived(Math.max(1, Math.round(leaveTimeoutMs / 1_000)));
 
   // svelte-ignore state_referenced_locally
   let answers = $state<AnswerMap>(JSON.parse(JSON.stringify(initialAnswers)) as AnswerMap);
@@ -213,7 +216,7 @@
           ? 'Вы использовали все выходы. Если не вернётесь, тест будет аннулирован.'
           : leaveCount === 1
             ? 'Это последнее предупреждение. Следующий уход аннулирует тест.'
-            : 'Вы покинули тест. Вернитесь в течение 5 секунд, иначе тест будет аннулирован.';
+            : `Вы покинули тест. Вернитесь в течение ${leaveSeconds} секунд, иначе тест будет аннулирован.`;
       const options: NotificationOptions = {
         body,
         tag: 'testclass-leave',
@@ -484,7 +487,7 @@
       {#if enforcement}
         <p class="anti-cheat">
           <Icon name="shield" size={14} />
-          <span>Не покидайте страницу. Уход более 5 секунд — тест аннулируется. Разрешено не больше двух выходов.</span>
+          <span>Не покидайте страницу. Уход более {leaveSeconds} секунд — тест аннулируется. Разрешено не больше двух выходов.</span>
         </p>
       {/if}
     </aside>

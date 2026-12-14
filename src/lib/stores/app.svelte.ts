@@ -44,7 +44,7 @@ export const ROOM_TTL_MS = 60 * 60 * 1000;
 class AppStore {
   tests = $state<Test[]>([]);
   sessions = $state<Session[]>([]);
-  settings = $state<Settings>({ teacherName: '', signal: null });
+  settings = $state<Settings>({ teacherName: '', signal: null, leaveTimeoutSec: 5 });
   toast = $state<Toast | null>(null);
   ready = $state(false);
   /** Тикер, чтобы баннер «Вернуться в комнату» сам скрывался через час. */

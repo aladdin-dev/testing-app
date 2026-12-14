@@ -97,7 +97,13 @@ export type Participant = {
   awaySince?: number;
   /** Сколько раз ученик выходил со страницы за этот тест. */
   leaveCount?: number;
+  /** Порог, действовавший на момент последнего выхода, мс. */
+  leaveLimitMs?: number;
+  /** Причина аннулирования; нужна для повторного входа. */
+  annulReason?: LeaveAnnulReason;
 };
+
+export type LeaveAnnulReason = 'left-timeout' | 'too-many-exits' | 'left';
 
 export type Session = {
   code: string;
@@ -120,6 +126,8 @@ export type Settings = {
   teacherName: string;
   /** null — стандартные серверы xfenix.ru / резервный брокер */
   signal: SignalServer | null;
+  /** Сколько секунд ученик может отсутствовать за один выход. */
+  leaveTimeoutSec: number;
 };
 
 export type TrackEvent = {
@@ -135,9 +143,10 @@ export type LeaveWarning = {
 };
 
 export type AnnulledInfo = {
-  reason: 'left-timeout' | 'too-many-exits';
+  reason: LeaveAnnulReason;
   message: string;
   violations: number;
+  grade: 2;
 };
 
 /** Разбор ответа для экрана результата. */

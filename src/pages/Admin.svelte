@@ -5,6 +5,11 @@
   import { evaluateAnswers } from '../lib/grading';
   import { formatDateTime, initials, plural, statusLabel } from '../lib/utils';
   import { downloadTests, readTestsFile, TestFileError } from '../lib/transfer';
+  import {
+    MAX_LEAVE_TIMEOUT_SEC,
+    MIN_LEAVE_TIMEOUT_SEC,
+    normalizeLeaveTimeoutSec,
+  } from '../lib/leave';
   import TopBar from '../lib/components/TopBar.svelte';
   import Icon from '../lib/components/Icon.svelte';
   import Modal from '../lib/components/Modal.svelte';
@@ -39,6 +44,7 @@
   let signalPath = $state('/');
   let signalKey = $state('peerjs');
   let signalSecure = $state(true);
+  let leaveTimeoutSec = $state(5);
 
   const tests = $derived(app.tests);
   const students = $derived(app.students());
@@ -140,10 +146,23 @@
     signalPath = signal?.path ?? '/';
     signalKey = signal?.key ?? 'peerjs';
     signalSecure = signal?.secure ?? true;
+    leaveTimeoutSec = app.settings.leaveTimeoutSec;
     settingsOpen = true;
   }
 
   function saveSettings(): void {
+    const timeout = Number(leaveTimeoutSec);
+    if (
+      !Number.isFinite(timeout) ||
+      timeout < MIN_LEAVE_TIMEOUT_SEC ||
+      timeout > MAX_LEAVE_TIMEOUT_SEC
+    ) {
+      app.showToast(
+        `Порог ухода должен быть от ${MIN_LEAVE_TIMEOUT_SEC} до ${MAX_LEAVE_TIMEOUT_SEC} секунд`,
+        'error',
+      );
+      return;
+    }
     if (signalEnabled) {
       if (!signalHost.trim()) {
         app.showToast('Укажите адрес сервера сигнализации', 'error');
@@ -156,6 +175,7 @@
     }
     app.saveSettings({
       ...app.settings,
+      leaveTimeoutSec: normalizeLeaveTimeoutSec(timeout),
       signal: signalEnabled
         ? {
             host: signalHost.trim(),
@@ -167,7 +187,10 @@
         : null,
     });
     settingsOpen = false;
-    app.showToast(signalEnabled ? 'Свой сервер сигнализации сохранён' : 'Используется PeerJS-сервер xfenix.ru', 'success');
+    app.showToast(
+      `Настройки сохранены · порог ухода ${normalizeLeaveTimeoutSec(timeout)} с`,
+      'success',
+    );
   }
 
   function confirmAction(): void {
@@ -664,7 +687,7 @@
 <Modal
   open={settingsOpen}
   title="Настройки"
-  subtitle="Сигнализация и локальные данные"
+  subtitle="Сигнализация, контроль уходов и локальные данные"
   size="md"
   onclose={() => (settingsOpen = false)}
 >
@@ -708,6 +731,31 @@
           <span>Использовать HTTPS/WSS</span>
         </label>
       {/if}
+    </section>
+
+    <hr class="divider" />
+
+    <section class="settings-section">
+      <h3>Контроль уходов</h3>
+      <p class="hint">
+        Сколько секунд ученик может отсутствовать за один выход. Если он не вернётся за это
+        время, тест аннулируется. Всего допускается два выхода; третий аннулирует тест.
+      </p>
+      <label class="field">
+        <span class="label">Порог на один выход, секунд</span>
+        <input
+          class="input"
+          type="number"
+          min={MIN_LEAVE_TIMEOUT_SEC}
+          max={MAX_LEAVE_TIMEOUT_SEC}
+          step="1"
+          bind:value={leaveTimeoutSec}
+        />
+      </label>
+      <p class="hint">
+        По умолчанию 5 секунд. Допустимо от {MIN_LEAVE_TIMEOUT_SEC} до {MAX_LEAVE_TIMEOUT_SEC}.
+        Порог фиксируется в момент выхода ученика.
+      </p>
     </section>
 
     <hr class="divider" />

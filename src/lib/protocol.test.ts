@@ -75,6 +75,7 @@ describe('protocol', () => {
         max: 2,
         last: false,
         message: 'Уход 1 из 2',
+        leaveTimeoutMs: 5_000,
       }),
     ).toBe(true);
     expect(
@@ -84,6 +85,7 @@ describe('protocol', () => {
         reason: 'left-timeout',
         message: 'Тест аннулирован',
         violations: 1,
+        grade: 2,
       }),
     ).toBe(true);
   });
@@ -154,6 +156,7 @@ describe('BaseJsonLink', () => {
       resumed: false,
       answers: {},
       layout: null,
+      leaveTimeoutMs: 5_000,
     };
     sender.send(welcome);
 

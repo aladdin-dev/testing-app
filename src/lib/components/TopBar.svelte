@@ -1,8 +1,11 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { onMount } from 'svelte';
   import Logo from './Logo.svelte';
   import Icon from './Icon.svelte';
+  import InstallApp from './InstallApp.svelte';
   import { theme } from '../theme.svelte';
+  import { isStandalone } from '../pwa';
 
   let {
     back = null,
@@ -15,6 +18,22 @@
     nav?: Snippet;
     children?: Snippet;
   } = $props();
+
+  let standalone = $state(false);
+  let installOpen = $state(false);
+
+  onMount(() => {
+    const sync = () => {
+      standalone = isStandalone();
+    };
+    sync();
+    const onInstalled = () => {
+      standalone = true;
+      installOpen = false;
+    };
+    window.addEventListener('appinstalled', onInstalled);
+    return () => window.removeEventListener('appinstalled', onInstalled);
+  });
 </script>
 
 <header class="topbar">
@@ -44,6 +63,17 @@
     {/if}
 
     <div class="topbar-right">
+      {#if !standalone}
+        <button
+          class="btn btn-ghost btn-sm btn-icon install-button"
+          type="button"
+          aria-label="Установить приложение"
+          title="Установить приложение"
+          onclick={() => (installOpen = true)}
+        >
+          <Icon name="download" size={16} />
+        </button>
+      {/if}
       <button
         class="btn btn-ghost btn-sm btn-icon theme-button"
         type="button"
@@ -58,6 +88,8 @@
   </div>
 </header>
 
+<InstallApp open={installOpen} onclose={() => (installOpen = false)} />
+
 <style>
   .topbar-center {
     display: flex;
@@ -70,6 +102,14 @@
   }
 
   .theme-button:hover {
+    color: var(--primary);
+  }
+
+  .install-button {
+    color: var(--muted);
+  }
+
+  .install-button:hover {
     color: var(--primary);
   }
 

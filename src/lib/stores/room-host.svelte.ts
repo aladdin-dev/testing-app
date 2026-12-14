@@ -18,10 +18,11 @@ import {
 import { normalizeName, generateRoomCode } from '../utils';
 import { toPublicTest } from '../test';
 import {
-  LEAVE_LIMIT_MS,
   MAX_LEAVE_EXITS,
   annulMessage,
+  annulTeacherText,
   decideLeave,
+  leaveTimeoutMsFromSec,
   leaveWarningText,
   type LeaveAnnulReason,
 } from '../leave';
@@ -36,6 +37,7 @@ import {
 export type RoomHostState = 'starting' | 'online' | 'offline' | 'closed' | 'switching';
 
 const HELLO_TIMEOUT = 15_000;
+const HEARTBEAT_TIMEOUT_MS = 12_000;
 const WATCHDOG_INTERVAL = 1_000;
 
 /**
@@ -315,6 +317,10 @@ export class RoomHost {
     }
   }
 
+  #leaveTimeoutMs(): number {
+    return leaveTimeoutMsFromSec(app.settings.leaveTimeoutSec);
+  }
+
   #beginLeave(participant: Participant, source: 'visibility' | 'connection'): void {
     const session = this.session;
     if (!session || session.endedAt) return;
@@ -325,27 +331,29 @@ export class RoomHost {
     if (participant.status !== 'testing') return;
 
     const now = Date.now();
+    const limitMs = this.#leaveTimeoutMs();
     participant.status = 'left';
     participant.awaySince = now;
     participant.lastSeenAt = now;
+    participant.leaveLimitMs = limitMs;
     participant.leaveCount = (participant.leaveCount ?? 0) + 1;
     const count = participant.leaveCount;
     participant.violations.push({
       kind: source === 'visibility' ? 'hidden' : 'left-page',
       at: now,
     });
-    const decision = decideLeave(count, 0);
+    const decision = decideLeave(count, 0, limitMs);
     app.scheduleSessionsSave();
 
     if (decision.kind === 'annul') {
-      this.#annulParticipant(participant, decision.reason, 0);
+      this.#annulParticipant(participant, decision.reason, 0, limitMs);
       return;
     }
 
-    this.#sendWarning(participant, count);
+    this.#sendWarning(participant, count, limitMs);
     this.#ensureLeaveTimer(participant);
     app.showToast(
-      `${participant.name}: уход ${count}/${MAX_LEAVE_EXITS}. Вернитесь в течение 5 секунд.`,
+      `${participant.name}: вышел со страницы (уход ${count}/${MAX_LEAVE_EXITS}). Ожидаем возвращения до ${Math.round(limitMs / 1_000)} с.`,
       decision.kind === 'last' ? 'error' : 'info',
     );
   }
@@ -355,12 +363,13 @@ export class RoomHost {
     if (participant.status !== 'left') return participant.status === 'testing';
 
     this.#clearLeaveTimer(participant.id);
+    const limitMs = participant.leaveLimitMs ?? this.#leaveTimeoutMs();
     const away = participant.awaySince ? Math.max(0, now - participant.awaySince) : 0;
     const count = participant.leaveCount ?? 0;
-    const decision = decideLeave(count, away);
+    const decision = decideLeave(count, away, limitMs);
 
     if (decision.kind === 'annul') {
-      this.#annulParticipant(participant, decision.reason, away);
+      this.#annulParticipant(participant, decision.reason, away, limitMs);
       return false;
     }
 
@@ -377,7 +386,7 @@ export class RoomHost {
       );
     if (leaveViolation) leaveViolation.awayMs = away;
 
-    if (count > 0) this.#sendWarning(participant, count);
+    if (count > 0) this.#sendWarning(participant, count, limitMs);
     app.scheduleSessionsSave();
     app.showToast(
       `${participant.name}: вернулся. Уходов: ${count}/${MAX_LEAVE_EXITS}`,
@@ -386,27 +395,33 @@ export class RoomHost {
     return true;
   }
 
-  #sendWarning(participant: Participant, count: number): void {
+  #sendWarning(
+    participant: Participant,
+    count: number,
+    timeoutMs = participant.leaveLimitMs ?? this.#leaveTimeoutMs(),
+  ): void {
     this.#sendTo(participant.id, {
       v: PROTOCOL_VERSION,
       type: 'STUDENT_WARNING',
       violations: count,
       max: MAX_LEAVE_EXITS,
       last: count >= MAX_LEAVE_EXITS,
-      message: leaveWarningText(count),
+      message: leaveWarningText(count, timeoutMs),
+      leaveTimeoutMs: timeoutMs,
     });
   }
 
   #ensureLeaveTimer(participant: Participant): void {
     if (!participant.awaySince || this.#leaveTimers.has(participant.id)) return;
+    const limitMs = participant.leaveLimitMs ?? this.#leaveTimeoutMs();
     const since = participant.awaySince;
-    const delay = Math.max(0, LEAVE_LIMIT_MS - (Date.now() - since)) + 25;
+    const delay = Math.max(0, limitMs - (Date.now() - since)) + 25;
     const timer = setTimeout(() => {
       this.#leaveTimers.delete(participant.id);
       if (participant.status !== 'left' || participant.awaySince !== since) return;
       const away = Date.now() - since;
-      if (away >= LEAVE_LIMIT_MS) {
-        this.#annulParticipant(participant, 'left-timeout', away);
+      if (away >= limitMs) {
+        this.#annulParticipant(participant, 'left-timeout', away, limitMs);
       }
     }, delay);
     this.#leaveTimers.set(participant.id, timer);
@@ -427,6 +442,7 @@ export class RoomHost {
     participant: Participant,
     reason: LeaveAnnulReason,
     awayMs: number,
+    timeoutMs = participant.leaveLimitMs ?? this.#leaveTimeoutMs(),
   ): void {
     const session = this.session;
     if (!session || session.endedAt) return;
@@ -448,12 +464,13 @@ export class RoomHost {
       );
     if (leaveViolation) leaveViolation.awayMs = away;
 
-    const message = annulMessage(reason);
     const count = participant.leaveCount ?? 0;
     participant.status = 'disqualified';
     participant.finishedAt = now;
     participant.awaySince = undefined;
     participant.lastSeenAt = now;
+    participant.leaveLimitMs = timeoutMs;
+    participant.annulReason = reason;
     participant.result = {
       percent: evaluation.percent,
       grade: 2,
@@ -464,17 +481,26 @@ export class RoomHost {
       finishedAt: now,
     };
 
-    // Сначала уведомление, затем официальный итог. Канал доставит их по порядку.
+    // Ученику уходит только причина и оценка 2, без разбора и правильных ответов.
+    this.#sendAnnulled(participant);
+    app.showToast(
+      `${participant.name}: тест аннулирован — ${annulTeacherText(reason, timeoutMs)}.`,
+      'error',
+    );
+    app.saveSessionsNow();
+  }
+
+  #sendAnnulled(participant: Participant): void {
+    const timeoutMs = participant.leaveLimitMs ?? this.#leaveTimeoutMs();
+    const reason = participant.annulReason ?? 'left';
     this.#sendTo(participant.id, {
       v: PROTOCOL_VERSION,
       type: 'STUDENT_ANNULLED',
       reason,
-      message,
-      violations: count,
+      message: annulMessage(reason, timeoutMs),
+      violations: participant.leaveCount ?? 0,
+      grade: 2,
     });
-    this.#sendResult(participant);
-    app.showToast(`${participant.name}: тест аннулирован. ${message}`, 'error');
-    app.saveSessionsNow();
   }
 
   #handleHello(link: PeerLink, studentId: string, token: string, rawName: string): void {
@@ -532,7 +558,11 @@ export class RoomHost {
       this.#links.get(previousLinkId)?.close();
     }
 
-    if (participant.status === 'finished' || participant.status === 'disqualified') {
+    if (participant.status === 'disqualified') {
+      this.#sendAnnulled(participant);
+      return;
+    }
+    if (participant.status === 'finished') {
       if (participant.result) {
         // Вернувшийся ученик получает официальный итог и разбор от учителя.
         this.#sendResult(participant);
@@ -543,7 +573,7 @@ export class RoomHost {
     }
 
     if (participant.status === 'left') {
-      // Вернулся до истечения 5 секунд — фиксируем возврат и предупреждаем.
+      // Вернулся до истечения порога — фиксируем возврат и предупреждаем.
       if (!this.#returnParticipant(participant, now)) return;
     }
 
@@ -563,6 +593,7 @@ export class RoomHost {
       resumed: Boolean(participant.answers && Object.keys(participant.answers).length) || participant.startedAt < now - 2000,
       answers: $state.snapshot(participant.answers),
       layout: participant.layout ? ($state.snapshot(participant.layout) as Participant['layout']) : null,
+      leaveTimeoutMs: this.#leaveTimeoutMs(),
     };
     link.send(welcome);
     app.saveSessionsNow();
@@ -586,14 +617,19 @@ export class RoomHost {
     const session = this.session;
     if (!session) return;
     if (participant.status === 'left' && participant.awaySince) {
+      const limitMs = participant.leaveLimitMs ?? this.#leaveTimeoutMs();
       const away = Date.now() - participant.awaySince;
-      if (away >= LEAVE_LIMIT_MS) {
-        this.#annulParticipant(participant, 'left-timeout', away);
+      if (away >= limitMs) {
+        this.#annulParticipant(participant, 'left-timeout', away, limitMs);
         return;
       }
     }
     this.#clearLeaveTimer(participant.id);
-    if (participant.status === 'finished' || participant.status === 'disqualified') {
+    if (participant.status === 'disqualified') {
+      this.#sendAnnulled(participant);
+      return;
+    }
+    if (participant.status === 'finished') {
       this.#sendResult(participant);
       return;
     }
@@ -605,13 +641,21 @@ export class RoomHost {
 
     participant.answers = cleanAnswers;
     participant.layout = cleanLayout;
-    participant.status = finishReason === 'left' ? 'disqualified' : 'finished';
+    if (finishReason === 'left') {
+      participant.status = 'disqualified';
+      participant.annulReason = 'left';
+      participant.leaveLimitMs = participant.leaveLimitMs ?? this.#leaveTimeoutMs();
+      if (participant.leaveCount === undefined) participant.leaveCount = 0;
+      if (!participant.awaySince) participant.leaveCount += 1;
+    } else {
+      participant.status = 'finished';
+    }
     participant.finishedAt = now;
     participant.lastSeenAt = now;
     participant.awaySince = undefined;
     participant.result = {
       percent: evaluation.percent,
-      grade: evaluation.grade,
+      grade: finishReason === 'left' ? 2 : evaluation.grade,
       correctCount: evaluation.correctCount,
       total: evaluation.total,
       unanswered: evaluation.unanswered,
@@ -619,13 +663,22 @@ export class RoomHost {
       finishedAt: now,
     };
     participant.violations.push(...sanitizeViolations(events));
-    this.#sendResult(participant);
+    if (participant.status === 'disqualified') {
+      this.#sendAnnulled(participant);
+    } else {
+      this.#sendResult(participant);
+    }
     app.saveSessionsNow();
   }
 
   #sendResult(participant: Participant): void {
     const session = this.session;
     if (!session || !participant.result) return;
+    if (participant.status === 'disqualified') {
+      // Ученик не должен получить разбор с правильными ответами.
+      this.#sendAnnulled(participant);
+      return;
+    }
     const evaluation = evaluateAnswers(session.test, participant.answers, participant.layout);
     const result = {
       ...evaluation,
@@ -739,7 +792,14 @@ export class RoomHost {
         if (participant.status !== 'testing') continue;
         const linkId = this.#studentLinks.get(participant.id);
         const link = linkId ? this.#links.get(linkId) : null;
-        if (!link?.open) this.#beginLeave(participant, 'connection');
+        if (!link?.open) {
+          this.#beginLeave(participant, 'connection');
+          continue;
+        }
+        // Ученик мог «зависнуть» или остановить вкладку без visibilitychange.
+        if (Date.now() - participant.lastSeenAt > HEARTBEAT_TIMEOUT_MS) {
+          this.#beginLeave(participant, 'connection');
+        }
       }
     }, WATCHDOG_INTERVAL);
   }
